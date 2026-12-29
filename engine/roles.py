@@ -1,4 +1,4 @@
-"""17-role Windows cursor composer for 4 v3 Stardust-Neko-Pointers themes (Light & Dark)."""
+"""17-role Windows Fluent HDPI cursor composer for Stardust-Neko-Pointers (Light & Dark, 30 & 60 FPS)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from engine.geometry import (
     sd_capsule,
     sd_circle,
     sd_ellipse,
-    sd_gemini_sparkle,
     sd_ring_arc,
     sd_rounded_box,
     sd_rounded_triangle,
@@ -28,7 +27,8 @@ from engine.geometry import (
     sparkle_layer,
 )
 from engine.motion import (
-    JIFFIES_PER_FRAME,
+    BASE_FPS,
+    SUPPORTED_FPS,
     CompanionPose,
     MotionTimeline,
     build_curious_tilt_timeline,
@@ -109,11 +109,23 @@ _PURE_ROLE_FILES: dict[str, str] = {
     "Person": "Shapes/person.cur",
 }
 
+
+def _to_60fps_map(role_map: dict[str, str]) -> dict[str, str]:
+    return {
+        role: (rel.replace("Motions/", "Motions-60fps/", 1) if rel.startswith("Motions/") else rel)
+        for role, rel in role_map.items()
+    }
+
+
 ROLE_FILES: dict[str, dict[str, str]] = {
     "Soft-Companion-Light": dict(_SOFT_ROLE_FILES),
     "Soft-Companion-Dark": dict(_SOFT_ROLE_FILES),
     "Pure-Sparkle-Light": dict(_PURE_ROLE_FILES),
     "Pure-Sparkle-Dark": dict(_PURE_ROLE_FILES),
+}
+
+ROLE_FILES_60FPS: dict[str, dict[str, str]] = {
+    theme: _to_60fps_map(role_map) for theme, role_map in ROLE_FILES.items()
 }
 
 _SOFT_HOTSPOTS: dict[str, tuple[float, float]] = {
@@ -130,10 +142,10 @@ _SOFT_HOTSPOTS: dict[str, tuple[float, float]] = {
     "SizeNWSE": (0.34, 0.34),
     "SizeNESW": (0.34, 0.34),
     "SizeAll": (0.34, 0.34),
-    "UpArrow": (0.34, 0.14),
-    "Hand": (0.26, 0.10),
-    "Pin": (0.34, 0.56),
-    "Person": (0.34, 0.34),
+    "UpArrow": (0.34, 0.12),
+    "Hand": (0.25, 0.10),
+    "Pin": (0.25, 0.10),
+    "Person": (0.25, 0.10),
 }
 
 _PURE_HOTSPOTS: dict[str, tuple[float, float]] = {
@@ -150,10 +162,10 @@ _PURE_HOTSPOTS: dict[str, tuple[float, float]] = {
     "SizeNWSE": (0.50, 0.50),
     "SizeNESW": (0.50, 0.50),
     "SizeAll": (0.50, 0.50),
-    "UpArrow": (0.50, 0.12),
+    "UpArrow": (0.50, 0.14),
     "Hand": (0.36, 0.10),
-    "Pin": (0.50, 0.84),
-    "Person": (0.50, 0.36),
+    "Pin": (0.34, 0.11),
+    "Person": (0.34, 0.11),
 }
 
 HOTSPOTS_NORM: dict[str, dict[str, tuple[float, float]]] = {
@@ -193,6 +205,15 @@ def theme_parts(theme: str) -> tuple[str, str]:
     return theme[:-5], "dark"
 
 
+def role_files_for_fps(theme: str, fps: int = BASE_FPS) -> dict[str, str]:
+    """Return role-to-relative-path mapping for 30 FPS or 60 FPS."""
+    if fps == 30:
+        return ROLE_FILES[theme]
+    if fps == 60:
+        return ROLE_FILES_60FPS[theme]
+    raise ValueError(f"Unsupported fps={fps!r}; expected one of {SUPPORTED_FPS}")
+
+
 def hotspot_for_size(norm_xy: tuple[float, float], size: int) -> tuple[int, int]:
     hx = min(size - 1, max(0, round(norm_xy[0] * (size - 1))))
     hy = min(size - 1, max(0, round(norm_xy[1] * (size - 1))))
@@ -209,17 +230,19 @@ def _ss_for_size(size: int, base_ss: int) -> int:
 
 
 def _stroke_rim_w(size: int, factor: float = 1.0) -> float:
-    return max(0.65, 0.88 * (float(size) / 32.0) * factor)
-
-
-def _stroke_halo_w(size: int, factor: float = 1.0) -> float:
-    return max(0.55, 0.74 * (float(size) / 32.0) * factor)
+    return max(0.58, 0.80 * (float(size) / 32.0) * factor)
 
 
 def _primary_grad(canvas: Canvas, origin_x: float, origin_y: float, span: float, surface: str) -> np.ndarray:
     sp = get_surface_palette(surface)
     t = np.clip((canvas.nx - origin_x + canvas.ny - origin_y) / max(1e-4, span), 0.0, 1.0)
     return rgb_grad(sp.fill_start, sp.fill_end, t)
+
+
+def _linear_grad(canvas: Canvas, origin_x: float, origin_y: float, span: float, surface: str) -> np.ndarray:
+    sp = get_surface_palette(surface)
+    t = np.clip((canvas.nx - origin_x + canvas.ny - origin_y) / max(1e-4, span), 0.0, 1.0)
+    return rgb_grad(sp.line_fill_start, sp.line_fill_end, t)
 
 
 def _gemini_grad(canvas: Canvas, cx: float, cy: float, r: float, surface: str) -> np.ndarray:
@@ -240,53 +263,92 @@ def _no_grad(canvas: Canvas, cx: float, cy: float, r: float, surface: str) -> np
     return rgb_grad(sp.no_c0, sp.no_c1, t)
 
 
-def _paint_primary(canvas: Canvas, d_px: np.ndarray, fill: np.ndarray, surface: str, *, rim_factor: float = 1.0, halo_factor: float = 1.0) -> None:
+def _paint_primary(
+    canvas: Canvas,
+    d_px: np.ndarray,
+    fill: np.ndarray | str,
+    surface: str,
+    *,
+    rim_factor: float = 1.0,
+    shadow_factor: float = 1.0,
+) -> None:
+    """Clean 2-layer Fluent solid silhouette (fill + structural rim + soft drop shadow)."""
     sp = get_surface_palette(surface)
     canvas.paint_sdf_element(
         d_px,
         fill,
         rim_w=_stroke_rim_w(canvas.size, factor=rim_factor),
-        halo_w=_stroke_halo_w(canvas.size, factor=halo_factor),
+        halo_w=0.0,
         rim_color=sp.rim,
         halo_color=sp.halo,
-        halo_alpha=sp.halo_alpha,
+        halo_alpha=0.0,
+        shadow_alpha=sp.shadow_alpha * float(shadow_factor),
+        shadow_color=sp.shadow_color,
+        companion=False,
+    )
+
+
+def _paint_linear(
+    canvas: Canvas,
+    d_px: np.ndarray,
+    fill: np.ndarray | str,
+    surface: str,
+    *,
+    rim_factor: float = 0.90,
+    shadow_factor: float = 0.85,
+) -> None:
+    """Clean 2-layer Fluent linear precision cursor (sleek dark ink core + crisp white edge)."""
+    sp = get_surface_palette(surface)
+    sc = float(canvas.size) / 32.0
+    # At 32px, keep at least ~0.95px crisp contrasting edge so dark-mode APCA/WCAG stay sharp
+    rim_w = max(0.95 if canvas.size <= 32 else 0.72, 0.84 * sc * rim_factor)
+    canvas.paint_sdf_element(
+        d_px,
+        fill,
+        rim_w=rim_w,
+        halo_w=0.0,
+        rim_color=sp.line_rim,
+        halo_color=sp.halo,
+        halo_alpha=0.0,
+        shadow_alpha=sp.shadow_alpha * float(shadow_factor),
+        shadow_color=sp.shadow_color,
         companion=False,
     )
 
 
 # ---------------------------------------------------------------------------
-# Soft-rounded v3 primary glyph renderers (surface-aware Light & Dark)
+# Modern Windows 11 Fluent primary glyph renderers (Light & Dark cohesive)
 # ---------------------------------------------------------------------------
 
 
 def _draw_help_badge(canvas: Canvas, cx: float, cy: float, *, scale: float = 1.0, surface: str = "light") -> None:
     s = float(scale)
     px, py = canvas.nx, canvas.ny
-    r_arc = 0.078 * s
-    thick = 0.022 * s
+    r_arc = 0.076 * s
+    thick = 0.023 * s
     arc_cy = cy - 0.076 * s
 
-    start_a = -math.pi * 0.96
-    sweep_a = math.pi * 1.22
+    start_a = -math.pi * 0.95
+    sweep_a = math.pi * 1.24
     end_a = start_a + sweep_a
     d_hook = sd_ring_arc(px, py, cx, arc_cy, r_arc, thick, start_angle=start_a, sweep_angle=sweep_a)
     hx = cx + r_arc * math.cos(end_a)
     hy = arc_cy + r_arc * math.sin(end_a)
-    d_neck = sd_capsule(px, py, hx, hy, cx, cy + 0.024 * s, thick)
-    d_stem = sd_capsule(px, py, cx, cy + 0.024 * s, cx, cy + 0.044 * s, thick)
+    d_neck = sd_capsule(px, py, hx, hy, cx, cy + 0.022 * s, thick)
+    d_stem = sd_capsule(px, py, cx, cy + 0.022 * s, cx, cy + 0.044 * s, thick)
     d_q = smin(d_hook, smin(d_neck, d_stem, 0.010 * s), 0.010 * s)
 
     grad = _primary_grad(canvas, cx - 0.09 * s, arc_cy - r_arc, 0.34 * s, surface)
-    _paint_primary(canvas, canvas.to_px(d_q), grad, surface, rim_factor=0.82, halo_factor=0.88)
+    _paint_primary(canvas, canvas.to_px(d_q), grad, surface, rim_factor=0.86, shadow_factor=0.90)
 
-    d_dot = sd_circle(px, py, cx, cy + 0.148 * s, 0.026 * s)
+    d_dot = sd_circle(px, py, cx, cy + 0.145 * s, 0.027 * s)
     _paint_primary(
         canvas,
         canvas.to_px(d_dot),
-        _gold_grad(canvas, cx, cy + 0.148 * s, 0.026 * s, surface),
+        _gold_grad(canvas, cx, cy + 0.145 * s, 0.027 * s, surface),
         surface,
-        rim_factor=0.80,
-        halo_factor=0.85,
+        rim_factor=0.82,
+        shadow_factor=0.85,
     )
 
 
@@ -295,48 +357,48 @@ def _draw_crosshair(
     cx: float,
     cy: float,
     *,
-    arm_inner: float,
-    arm_outer: float,
-    arm_r: float,
+    ring_r: float,
+    tick_outer: float,
+    stroke_r: float,
     dot_r: float,
     surface: str = "light",
 ) -> None:
+    """Modern Fluent precision reticle: crisp circular ring + 4 outer ticks + center dot."""
     px, py = canvas.nx, canvas.ny
-    d_left = sd_capsule(px, py, cx - arm_outer, cy, cx - arm_inner, cy, arm_r)
-    d_right = sd_capsule(px, py, cx + arm_inner, cy, cx + arm_outer, cy, arm_r)
-    d_top = sd_capsule(px, py, cx, cy - arm_outer, cx, cy - arm_inner, arm_r)
-    d_bot = sd_capsule(px, py, cx, cy + arm_inner, cx, cy + arm_outer, arm_r)
-    d_arms = np.minimum(np.minimum(d_left, d_right), np.minimum(d_top, d_bot))
+    d_ring = np.abs(sd_circle(px, py, cx, cy, ring_r)) - stroke_r
+    d_left = sd_capsule(px, py, cx - tick_outer, cy, cx - ring_r, cy, stroke_r)
+    d_right = sd_capsule(px, py, cx + ring_r, cy, cx + tick_outer, cy, stroke_r)
+    d_top = sd_capsule(px, py, cx, cy - tick_outer, cx, cy - ring_r, stroke_r)
+    d_bot = sd_capsule(px, py, cx, cy + ring_r, cx, cy + tick_outer, stroke_r)
+    d_reticle = np.minimum(d_ring, np.minimum(np.minimum(d_left, d_right), np.minimum(d_top, d_bot)))
 
-    grad = _primary_grad(canvas, cx - arm_outer, cy - arm_outer, 2.0 * arm_outer, surface)
-    _paint_primary(canvas, canvas.to_px(d_arms), grad, surface, rim_factor=0.92, halo_factor=0.92)
+    grad = _linear_grad(canvas, cx - tick_outer, cy - tick_outer, 2.0 * tick_outer, surface)
+    sh = 0.0 if canvas.size <= 32 else 0.78
+    _paint_linear(canvas, canvas.to_px(d_reticle), grad, surface, rim_factor=0.84, shadow_factor=sh)
 
     d_dot = sd_circle(px, py, cx, cy, dot_r)
-    _paint_primary(canvas, canvas.to_px(d_dot), _gemini_grad(canvas, cx, cy, dot_r, surface), surface, rim_factor=0.80, halo_factor=0.82)
+    _paint_linear(canvas, canvas.to_px(d_dot), grad, surface, rim_factor=0.68, shadow_factor=sh * 0.85)
 
 
 def _draw_ibeam(canvas: Canvas, cx: float, cy: float, *, scale: float = 1.0, surface: str = "light") -> None:
-    sp = get_surface_palette(surface)
+    """Sleek modern slender Fluent I-beam with graceful minimal serifs (zero bubble bloat)."""
     s = float(scale)
     px, py = canvas.nx, canvas.ny
-    half_h = 0.210 * s
-    serif_w = 0.096 * s
-    r_stem = 0.020 * s
-    r_serif = 0.018 * s
+    half_h = 0.215 * s
+    serif_w = 0.088 * s
+    r_stem = 0.017 * s
+    r_serif = 0.015 * s
 
-    d_stem = sd_capsule(px, py, cx, cy - half_h, cx, cy + half_h, r_stem)
-    d_top_l = sd_capsule(px, py, cx, cy - half_h + 0.008 * s, cx - serif_w, cy - half_h - 0.012 * s, r_serif)
-    d_top_r = sd_capsule(px, py, cx, cy - half_h + 0.008 * s, cx + serif_w, cy - half_h - 0.012 * s, r_serif)
-    d_bot_l = sd_capsule(px, py, cx, cy + half_h - 0.008 * s, cx - serif_w, cy + half_h + 0.012 * s, r_serif)
-    d_bot_r = sd_capsule(px, py, cx, cy + half_h - 0.008 * s, cx + serif_w, cy + half_h + 0.012 * s, r_serif)
+    d_stem = sd_capsule(px, py, cx, cy - half_h + 0.008 * s, cx, cy + half_h - 0.008 * s, r_stem)
+    d_top_l = sd_capsule(px, py, cx, cy - half_h + 0.010 * s, cx - serif_w, cy - half_h - 0.006 * s, r_serif)
+    d_top_r = sd_capsule(px, py, cx, cy - half_h + 0.010 * s, cx + serif_w, cy - half_h - 0.006 * s, r_serif)
+    d_bot_l = sd_capsule(px, py, cx, cy + half_h - 0.010 * s, cx - serif_w, cy + half_h + 0.006 * s, r_serif)
+    d_bot_r = sd_capsule(px, py, cx, cy + half_h - 0.010 * s, cx + serif_w, cy + half_h + 0.006 * s, r_serif)
     d_ser = np.minimum(np.minimum(d_top_l, d_top_r), np.minimum(d_bot_l, d_bot_r))
-    d_all = smin(d_stem, d_ser, 0.018 * s)
+    d_all = smin(d_stem, d_ser, 0.012 * s)
 
-    grad = _primary_grad(canvas, cx - serif_w, cy - half_h, 2.2 * half_h, surface)
-    _paint_primary(canvas, canvas.to_px(d_all), grad, surface, rim_factor=0.95, halo_factor=0.95)
-
-    d_tick = sd_capsule(px, py, cx - 0.036 * s, cy, cx + 0.036 * s, cy, 0.011 * s)
-    canvas.paint_mask(canvas.to_px(d_tick), sp.accent_band, alpha=0.82)
+    grad = _linear_grad(canvas, cx - serif_w, cy - half_h, 2.2 * half_h, surface)
+    _paint_linear(canvas, canvas.to_px(d_all), grad, surface, rim_factor=0.92, shadow_factor=0.80)
 
 
 def _draw_nwpen(
@@ -345,10 +407,11 @@ def _draw_nwpen(
     nib_y: float,
     *,
     length: float = 0.36,
-    width_r: float = 0.044,
+    width_r: float = 0.032,
     show_sparkle: bool = False,
     surface: str = "light",
 ) -> None:
+    """Sleek modern tilted stylus pen with crisp tapered tip and amethyst collar accent."""
     sp = get_surface_palette(surface)
     px, py = canvas.nx, canvas.ny
     inv_s2 = 1.0 / math.sqrt(2.0)
@@ -357,25 +420,36 @@ def _draw_nwpen(
     ax = (dx - dy) * inv_s2
     ay = (dx + dy) * inv_s2
 
-    nib_r = max(0.022, width_r * 0.50)
-    nib_len = length * 0.25
-    d_nib = sd_rounded_triangle(ax, ay, (nib_r * 1.15, 0.0), (nib_len, -width_r * 0.85), (nib_len, width_r * 0.85), nib_r)
+    nib_r = max(0.015, width_r * 0.42)
+    nib_len = length * 0.22
+    d_nib = sd_rounded_triangle(
+        ax,
+        ay,
+        (nib_r * 1.05, 0.0),
+        (nib_len, -width_r * 0.90),
+        (nib_len, width_r * 0.90),
+        nib_r,
+    )
     d_body = sd_capsule(ax, ay, nib_len, 0.0, length, 0.0, width_r)
-    d_pen = smin(d_nib, d_body, nib_r * 0.55)
+    d_pen = smin(d_nib, d_body, nib_r * 0.48)
 
     grad = _primary_grad(canvas, nib_x, nib_y - length * inv_s2, length * 1.2, surface)
-    _paint_primary(canvas, canvas.to_px(d_pen), grad, surface, rim_factor=0.98, halo_factor=0.98)
+    _paint_primary(canvas, canvas.to_px(d_pen), grad, surface, rim_factor=0.96, shadow_factor=0.95)
 
-    d_band = sd_capsule(ax, ay, nib_len + 0.025, 0.0, nib_len + 0.082, 0.0, width_r * 0.72)
+    # Crisp amethyst collar band near upper grip
+    band_a = length * 0.64
+    band_b = length * 0.74
+    d_band = sd_capsule(ax, ay, band_a, 0.0, band_b, 0.0, width_r * 0.72)
     canvas.paint_mask(canvas.to_px(d_band), sp.accent_band, alpha=0.92)
 
-    d_nib_dot = sd_circle(ax, ay, nib_r * 1.55, 0.0, nib_r * 0.45)
+    # Subtle glowing stylus tip dot
+    d_nib_dot = sd_circle(ax, ay, nib_r * 1.35, 0.0, nib_r * 0.42)
     canvas.paint_mask(canvas.to_px(d_nib_dot), sp.sparkle_c0, alpha=0.95)
 
     if show_sparkle:
-        sx = nib_x + (length + 0.07) * inv_s2 - 0.10
-        sy = nib_y - (length + 0.07) * inv_s2 + 0.02
-        sr = 0.068
+        sx = nib_x + (length + 0.05) * inv_s2 - 0.10
+        sy = nib_y - (length + 0.05) * inv_s2 + 0.02
+        sr = 0.062
         sparkle_layer(
             canvas,
             sx,
@@ -383,77 +457,73 @@ def _draw_nwpen(
             sr,
             fill_color=_gold_grad(canvas, sx, sy, sr, surface),
             rim_w=_stroke_rim_w(canvas.size, factor=0.72),
-            halo_w=_stroke_halo_w(canvas.size, factor=0.78),
             surface=surface,
         )
 
 
 def _draw_no_badge(canvas: Canvas, cx: float, cy: float, *, radius: float, thickness: float, surface: str = "light") -> None:
+    """Clean modern Fluent prohibition ring + diagonal slash (zero chalky outer blob)."""
     px, py = canvas.nx, canvas.ny
     d_ring = np.abs(sd_circle(px, py, cx, cy, radius)) - thickness
     slash_off = radius * 0.68
     d_slash = sd_capsule(px, py, cx - slash_off, cy - slash_off, cx + slash_off, cy + slash_off, thickness * 0.88)
-    d_no = smin(d_ring, d_slash, thickness * 0.45)
-    # Slightly stronger pearl outer halo on No so dark-desktop legibility passes cleanly at 32px
-    _paint_primary(canvas, canvas.to_px(d_no), _no_grad(canvas, cx, cy, radius, surface), surface, rim_factor=0.95, halo_factor=1.45)
+    d_no = smin(d_ring, d_slash, thickness * 0.40)
+    _paint_primary(canvas, canvas.to_px(d_no), _no_grad(canvas, cx, cy, radius, surface), surface, rim_factor=0.95, shadow_factor=1.0)
 
 
-def _double_arrow_sdf(
-    px: np.ndarray,
-    py: np.ndarray,
-    cx: float,
-    cy: float,
+def _open_chevron_arrow_sdf(
+    lx: np.ndarray,
+    ly: np.ndarray,
     *,
-    half_len: float,
-    head_len: float,
-    head_w: float,
-    shaft_r: float,
-    tip_r: float,
-    angle: float,
+    tip_y: float,
+    inner_y: float,
+    wing_w: float,
+    wing_h: float,
+    stroke_r: float,
 ) -> np.ndarray:
-    lx, ly = _rotate_local(px, py, cx, cy, angle)
-    shaft_end = max(0.01, half_len - head_len * 0.72)
-    d_shaft = sd_capsule(lx, ly, 0.0, -shaft_end, 0.0, shaft_end, shaft_r)
-
-    tip_off = half_len - tip_r
-    base_y = half_len - head_len
-    d_top = sd_rounded_triangle(lx, ly, (0.0, -tip_off), (-head_w + tip_r, -base_y), (head_w - tip_r, -base_y), tip_r)
-    d_bot = sd_rounded_triangle(lx, ly, (0.0, tip_off), (-head_w + tip_r, base_y), (head_w - tip_r, base_y), tip_r)
-    return smin(d_shaft, np.minimum(d_top, d_bot), tip_r * 0.50)
+    """Single sleek modern Windows 11 open rounded V-chevron arrow pointing toward -Y."""
+    d_stem = sd_capsule(lx, ly, 0.0, -tip_y + stroke_r * 0.45, 0.0, -inner_y, stroke_r)
+    d_left = sd_capsule(lx, ly, 0.0, -tip_y, -wing_w, -tip_y + wing_h, stroke_r)
+    d_right = sd_capsule(lx, ly, 0.0, -tip_y, wing_w, -tip_y + wing_h, stroke_r)
+    return np.minimum(d_stem, np.minimum(d_left, d_right))
 
 
-def _draw_double_arrow(
+def _draw_resize_arrows(
     canvas: Canvas,
     cx: float,
     cy: float,
     *,
-    half_len: float,
-    head_len: float,
-    head_w: float,
-    shaft_r: float,
-    tip_r: float,
+    outer_tip: float,
+    inner_gap: float,
+    wing_w: float,
+    wing_h: float,
+    stroke_r: float,
     angle: float,
-    center_dot: bool = False,
     surface: str = "light",
 ) -> None:
-    sp = get_surface_palette(surface)
-    d_arr = _double_arrow_sdf(
-        canvas.nx,
-        canvas.ny,
-        cx,
-        cy,
-        half_len=half_len,
-        head_len=head_len,
-        head_w=head_w,
-        shaft_r=shaft_r,
-        tip_r=tip_r,
-        angle=angle,
+    """Modern separated open-chevron double arrows (↑ ↓ / ← → / ↖ ↘ / ↗ ↙)."""
+    lx, ly = _rotate_local(canvas.nx, canvas.ny, cx, cy, angle)
+    d_top = _open_chevron_arrow_sdf(
+        lx,
+        ly,
+        tip_y=outer_tip,
+        inner_y=inner_gap,
+        wing_w=wing_w,
+        wing_h=wing_h,
+        stroke_r=stroke_r,
     )
-    grad = _primary_grad(canvas, cx - half_len, cy - half_len, 2.5 * half_len, surface)
-    _paint_primary(canvas, canvas.to_px(d_arr), grad, surface, rim_factor=0.95, halo_factor=0.95)
-    if center_dot:
-        d_dot = sd_circle(canvas.nx, canvas.ny, cx, cy, shaft_r * 0.68)
-        canvas.paint_mask(canvas.to_px(d_dot), sp.accent_band, alpha=0.92)
+    d_bot = _open_chevron_arrow_sdf(
+        lx,
+        -ly,
+        tip_y=outer_tip,
+        inner_y=inner_gap,
+        wing_w=wing_w,
+        wing_h=wing_h,
+        stroke_r=stroke_r,
+    )
+    d_both = np.minimum(d_top, d_bot)
+    grad = _linear_grad(canvas, cx - outer_tip, cy - outer_tip, 2.2 * outer_tip, surface)
+    _paint_linear(canvas, canvas.to_px(d_both), grad, surface, rim_factor=0.90, shadow_factor=0.85)
 
 
 def _draw_size_all(
@@ -461,27 +531,26 @@ def _draw_size_all(
     cx: float,
     cy: float,
     *,
-    half_len: float,
-    head_len: float,
-    head_w: float,
-    shaft_r: float,
-    tip_r: float,
+    outer_tip: float,
+    inner_gap: float,
+    wing_w: float,
+    wing_h: float,
+    stroke_r: float,
     surface: str = "light",
 ) -> None:
-    sp = get_surface_palette(surface)
+    """Modern 4-way separated open-chevron Move cursor with crystal-clear diagonal pockets."""
     px, py = canvas.nx, canvas.ny
-    d_vert = _double_arrow_sdf(px, py, cx, cy, half_len=half_len, head_len=head_len, head_w=head_w, shaft_r=shaft_r, tip_r=tip_r, angle=0.0)
-    d_horz = _double_arrow_sdf(px, py, cx, cy, half_len=half_len, head_len=head_len, head_w=head_w, shaft_r=shaft_r, tip_r=tip_r, angle=math.pi * 0.5)
-    hub_r = shaft_r * 1.55
-    d_hub = sd_rounded_box(px, py, cx, cy, hub_r, hub_r, hub_r * 0.45, angle=math.pi * 0.25)
-    d_all = smin(np.minimum(d_vert, d_horz), d_hub, tip_r * 0.32)
+    dx = px - cx
+    dy = py - cy
+    d_n = _open_chevron_arrow_sdf(dx, dy, tip_y=outer_tip, inner_y=inner_gap, wing_w=wing_w, wing_h=wing_h, stroke_r=stroke_r)
+    d_s = _open_chevron_arrow_sdf(dx, -dy, tip_y=outer_tip, inner_y=inner_gap, wing_w=wing_w, wing_h=wing_h, stroke_r=stroke_r)
+    d_w = _open_chevron_arrow_sdf(dy, dx, tip_y=outer_tip, inner_y=inner_gap, wing_w=wing_w, wing_h=wing_h, stroke_r=stroke_r)
+    d_e = _open_chevron_arrow_sdf(dy, -dx, tip_y=outer_tip, inner_y=inner_gap, wing_w=wing_w, wing_h=wing_h, stroke_r=stroke_r)
+    d_all = np.minimum(np.minimum(d_n, d_s), np.minimum(d_w, d_e))
 
-    grad = _primary_grad(canvas, cx - half_len, cy - half_len, 2.5 * half_len, surface)
-    _paint_primary(canvas, canvas.to_px(d_all), grad, surface, rim_factor=0.86, halo_factor=0.88)
-
-    # Center curved Gemini micro-sparkle
-    d_gem = sd_gemini_sparkle(px, py, cx, cy, hub_r * 0.96, concavity=0.020, tip_r_ratio=0.09)
-    canvas.paint_mask(canvas.to_px(d_gem), sp.accent_band, alpha=0.95)
+    grad = _linear_grad(canvas, cx - outer_tip, cy - outer_tip, 2.2 * outer_tip, surface)
+    sh = 0.0 if canvas.size <= 32 else 0.82
+    _paint_linear(canvas, canvas.to_px(d_all), grad, surface, rim_factor=0.84, shadow_factor=sh)
 
 
 def _draw_up_arrow(
@@ -490,25 +559,22 @@ def _draw_up_arrow(
     tip_y: float,
     *,
     height: float,
-    head_len: float,
-    head_w: float,
-    shaft_r: float,
-    tip_r: float,
+    wing_w: float,
+    wing_h: float,
+    stroke_r: float,
     surface: str = "light",
 ) -> None:
-    sp = get_surface_palette(surface)
+    """Modern slender vertical stem + crisp open V-chevron Alternate-select up arrow."""
     px, py = canvas.nx, canvas.ny
-    tip_cy = tip_y + tip_r
-    base_y = tip_y + height * 0.42
-    d_head = sd_rounded_triangle(px, py, (tip_x, tip_cy), (tip_x - head_w + tip_r, base_y), (tip_x + head_w - tip_r, base_y), tip_r)
-    d_shaft = sd_capsule(px, py, tip_x, base_y - 0.02, tip_x, tip_y + height - shaft_r, shaft_r)
-    d_arr = smin(d_head, d_shaft, tip_r * 0.45)
+    top_y = tip_y + stroke_r
+    bot_y = tip_y + height - stroke_r
+    d_stem = sd_capsule(px, py, tip_x, top_y + stroke_r * 0.4, tip_x, bot_y, stroke_r)
+    d_left = sd_capsule(px, py, tip_x, top_y, tip_x - wing_w, top_y + wing_h, stroke_r)
+    d_right = sd_capsule(px, py, tip_x, top_y, tip_x + wing_w, top_y + wing_h, stroke_r)
+    d_arr = np.minimum(d_stem, np.minimum(d_left, d_right))
 
-    grad = _primary_grad(canvas, tip_x - head_w, tip_y, height * 1.3, surface)
-    _paint_primary(canvas, canvas.to_px(d_arr), grad, surface, rim_factor=0.96, halo_factor=0.96)
-
-    d_dot = sd_circle(px, py, tip_x, tip_y + height * 0.72, shaft_r * 0.55)
-    canvas.paint_mask(canvas.to_px(d_dot), sp.accent_band, alpha=0.90)
+    grad = _linear_grad(canvas, tip_x - wing_w, tip_y, height * 1.25, surface)
+    _paint_linear(canvas, canvas.to_px(d_arr), grad, surface, rim_factor=0.92, shadow_factor=0.85)
 
 
 def _draw_hand(
@@ -518,91 +584,93 @@ def _draw_hand(
     *,
     scale: float = 1.0,
     surface: str = "light",
+    show_cuff: bool = True,
 ) -> None:
+    """Sleek modern Windows 11 Fluent pointing hand silhouette (smooth organic palm, no boxy creases)."""
     sp = get_surface_palette(surface)
     s = float(scale)
     px, py = canvas.nx, canvas.ny
-    r_f = 0.032 * s
-    idx_top_y = tip_y + r_f
+    r_idx = 0.031 * s
+    idx_top_y = tip_y + r_idx
 
-    d_idx = sd_capsule(px, py, tip_x, idx_top_y, tip_x, idx_top_y + 0.255 * s, r_f)
-    d_mid = sd_capsule(px, py, tip_x + 0.072 * s, idx_top_y + 0.138 * s, tip_x + 0.072 * s, idx_top_y + 0.255 * s, r_f * 0.96)
-    d_rng = sd_capsule(px, py, tip_x + 0.138 * s, idx_top_y + 0.156 * s, tip_x + 0.138 * s, idx_top_y + 0.262 * s, r_f * 0.94)
-    d_pnk = sd_capsule(px, py, tip_x + 0.200 * s, idx_top_y + 0.184 * s, tip_x + 0.196 * s, idx_top_y + 0.275 * s, r_f * 0.88)
-    d_thumb = sd_capsule(px, py, tip_x - 0.088 * s, idx_top_y + 0.185 * s, tip_x - 0.015 * s, idx_top_y + 0.282 * s, r_f * 0.98)
-    d_palm = sd_rounded_box(px, py, tip_x + 0.095 * s, idx_top_y + 0.295 * s, 0.132 * s, 0.095 * s, 0.068 * s)
+    # Clean slender index finger extending down into palm
+    d_idx = sd_capsule(px, py, tip_x, idx_top_y, tip_x, idx_top_y + 0.245 * s, r_idx)
 
-    d_fingers = smin(d_idx, smin(d_mid, smin(d_rng, d_pnk, 0.018 * s), 0.018 * s), 0.018 * s)
-    d_hand = smin(smin(d_fingers, d_thumb, 0.024 * s), d_palm, 0.026 * s)
+    # Compact smoothly-tucked folded knuckles stepping gracefully downward
+    d_mid = sd_capsule(px, py, tip_x + 0.064 * s, idx_top_y + 0.132 * s, tip_x + 0.062 * s, idx_top_y + 0.248 * s, r_idx * 0.96)
+    d_rng = sd_capsule(px, py, tip_x + 0.122 * s, idx_top_y + 0.150 * s, tip_x + 0.118 * s, idx_top_y + 0.258 * s, r_idx * 0.94)
+    d_pnk = sd_capsule(px, py, tip_x + 0.174 * s, idx_top_y + 0.176 * s, tip_x + 0.164 * s, idx_top_y + 0.270 * s, r_idx * 0.88)
 
-    grad = _primary_grad(canvas, tip_x - 0.10 * s, tip_y, 0.55 * s, surface)
-    _paint_primary(canvas, canvas.to_px(d_hand), grad, surface, rim_factor=0.95, halo_factor=0.95)
+    # Graceful angled thumb emerging naturally from palm side
+    d_thumb = sd_capsule(px, py, tip_x - 0.082 * s, idx_top_y + 0.184 * s, tip_x - 0.008 * s, idx_top_y + 0.285 * s, r_idx * 0.98)
 
-    c_mid = sd_capsule(px, py, tip_x + 0.036 * s, idx_top_y + 0.165 * s, tip_x + 0.036 * s, idx_top_y + 0.220 * s, 0.008 * s)
-    c_rng = sd_capsule(px, py, tip_x + 0.105 * s, idx_top_y + 0.180 * s, tip_x + 0.105 * s, idx_top_y + 0.226 * s, 0.008 * s)
-    canvas.paint_mask(canvas.to_px(np.minimum(c_mid, c_rng)), sp.crease, alpha=sp.crease_alpha)
+    # Smooth rounded ergonomic palm (ellipse + gentle rounded wrist heel, zero boxy rectangle corners!)
+    d_palm_core = sd_ellipse(px, py, tip_x + 0.080 * s, idx_top_y + 0.282 * s, 0.118 * s, 0.104 * s)
+    d_wrist = sd_rounded_box(px, py, tip_x + 0.072 * s, idx_top_y + 0.338 * s, 0.088 * s, 0.044 * s, 0.040 * s)
 
-    d_cuff = sd_capsule(px, py, tip_x + 0.015 * s, idx_top_y + 0.365 * s, tip_x + 0.175 * s, idx_top_y + 0.365 * s, 0.016 * s)
-    canvas.paint_mask(canvas.to_px(d_cuff), sp.accent_band, alpha=0.90)
+    d_fingers = smin(d_idx, smin(d_mid, smin(d_rng, d_pnk, 0.018 * s), 0.018 * s), 0.020 * s)
+    d_palm = smin(d_palm_core, d_wrist, 0.032 * s)
+    d_hand = smin(smin(d_fingers, d_thumb, 0.026 * s), d_palm, 0.030 * s)
+
+    grad = _primary_grad(canvas, tip_x - 0.09 * s, tip_y, 0.50 * s, surface)
+    _paint_primary(canvas, canvas.to_px(d_hand), grad, surface, rim_factor=0.92, shadow_factor=1.0)
+
+    if show_cuff:
+        # Subtle delicate amethyst micro-accent near wrist base
+        d_cuff = sd_capsule(px, py, tip_x + 0.025 * s, idx_top_y + 0.348 * s, tip_x + 0.118 * s, idx_top_y + 0.348 * s, 0.012 * s)
+        canvas.paint_mask(canvas.to_px(d_cuff), sp.accent_band, alpha=0.82)
 
 
-def _draw_pin(canvas: Canvas, tip_x: float, tip_y: float, *, scale: float = 1.0, surface: str = "light") -> None:
+def _draw_pin_badge(canvas: Canvas, cx: float, cy: float, *, scale: float = 1.0, surface: str = "light") -> None:
+    """Crisp modern Fluent location-pin badge perched beside pointing Hand."""
     sp = get_surface_palette(surface)
     s = float(scale)
     px, py = canvas.nx, canvas.ny
-    head_r = 0.155 * s
-    head_cy = tip_y - 0.245 * s
-    tip_r = 0.030 * s
+    head_r = 0.078 * s
+    head_cy = cy - 0.032 * s
+    tip_r = 0.016 * s
 
-    d_head = sd_circle(px, py, tip_x, head_cy, head_r)
+    d_head = sd_circle(px, py, cx, head_cy, head_r)
     d_tail = sd_rounded_triangle(
         px,
         py,
-        (tip_x, tip_y - tip_r),
-        (tip_x - head_r * 0.72, head_cy + head_r * 0.22),
-        (tip_x + head_r * 0.72, head_cy + head_r * 0.22),
+        (cx, cy + 0.098 * s),
+        (cx - head_r * 0.72, head_cy + head_r * 0.25),
+        (cx + head_r * 0.72, head_cy + head_r * 0.25),
         tip_r,
     )
-    d_pin = smin(d_head, d_tail, 0.022 * s)
+    d_pin = smin(d_head, d_tail, 0.012 * s)
+    grad = _primary_grad(canvas, cx - head_r, head_cy - head_r, 0.26 * s, surface)
+    _paint_primary(canvas, canvas.to_px(d_pin), grad, surface, rim_factor=0.80, shadow_factor=0.85)
 
-    grad = _primary_grad(canvas, tip_x - head_r, head_cy - head_r, 0.55 * s, surface)
-    _paint_primary(canvas, canvas.to_px(d_pin), grad, surface, rim_factor=0.95, halo_factor=0.95)
-
-    d_inner = sd_circle(px, py, tip_x, head_cy, head_r * 0.58)
-    canvas.paint_mask(canvas.to_px(d_inner), sp.pin_core_bg)
-    sparkle_layer(
-        canvas,
-        tip_x,
-        head_cy,
-        head_r * 0.48,
-        fill_color=sp.pin_core_star,
-        halo=False,
-        concavity=0.020,
-    )
+    # Crisp amethyst inner ring dot
+    d_dot = sd_circle(px, py, cx, head_cy, head_r * 0.42)
+    canvas.paint_mask(canvas.to_px(d_dot), sp.pin_core_bg, alpha=0.96)
 
 
-def _draw_person(canvas: Canvas, cx: float, cy: float, *, scale: float = 1.0, surface: str = "light") -> None:
+def _draw_person_badge(canvas: Canvas, cx: float, cy: float, *, scale: float = 1.0, surface: str = "light") -> None:
+    """Crisp modern Fluent person badge perched beside pointing Hand."""
     sp = get_surface_palette(surface)
     s = float(scale)
     px, py = canvas.nx, canvas.ny
-    head_cy = cy - 0.020 * s
-    head_r = 0.090 * s
-    d_head = sd_circle(px, py, cx, head_cy, head_r)
-    body_cy = cy + 0.190 * s
-    d_body = sd_rounded_box(px, py, cx, body_cy, 0.155 * s, 0.082 * s, 0.072 * s)
 
-    grad_b = _primary_grad(canvas, cx - 0.16 * s, body_cy - 0.09 * s, 0.35 * s, surface)
-    _paint_primary(canvas, canvas.to_px(d_body), grad_b, surface, rim_factor=0.92, halo_factor=0.92)
+    head_cy = cy - 0.045 * s
+    head_r = 0.048 * s
+    body_cy = cy + 0.056 * s
+    d_body = sd_rounded_box(px, py, cx, body_cy, 0.088 * s, 0.042 * s, 0.038 * s)
+    grad_b = _primary_grad(canvas, cx - 0.09 * s, body_cy - 0.04 * s, 0.20 * s, surface)
+    _paint_primary(canvas, canvas.to_px(d_body), grad_b, surface, rim_factor=0.78, shadow_factor=0.82)
 
-    d_collar = sd_ellipse(px, py, cx, body_cy - 0.028 * s, 0.085 * s, 0.028 * s)
+    d_collar = sd_ellipse(px, py, cx, body_cy + 0.008 * s, 0.046 * s, 0.016 * s)
     canvas.paint_mask(canvas.to_px(d_collar), sp.accent_band, alpha=0.88)
 
-    grad_h = _primary_grad(canvas, cx - head_r, head_cy - head_r, 0.25 * s, surface)
-    _paint_primary(canvas, canvas.to_px(d_head), grad_h, surface, rim_factor=0.92, halo_factor=0.92)
+    d_head = sd_circle(px, py, cx, head_cy, head_r)
+    grad_h = _primary_grad(canvas, cx - head_r, head_cy - head_r, 0.14 * s, surface)
+    _paint_primary(canvas, canvas.to_px(d_head), grad_h, surface, rim_factor=0.78, shadow_factor=0.82)
 
 
 # ---------------------------------------------------------------------------
-# Curved Gemini sparkle swirl & vortex animations (glare-free!)
+# Curved Gemini sparkle swirl & vortex animations (crisp 2-layer + soft shadow)
 # ---------------------------------------------------------------------------
 
 
@@ -619,28 +687,27 @@ def _draw_sparkle_swirl(
     count: int = 2,
 ) -> None:
     sp = get_surface_palette(surface)
-    rim_w = _stroke_rim_w(canvas.size, factor=0.72)
-    halo_w = _stroke_halo_w(canvas.size, factor=0.78)
+    rim_w = _stroke_rim_w(canvas.size, factor=0.74)
 
-    # Trailing curved stardust arcs
     arc_specs = (
-        (theta - 1.18, 1.18, sp.sparkle_c1, 0.90),
-        (theta + math.pi - 1.18, 1.18, sp.sparkle_c2, 0.90),
+        (theta - 1.18, 1.18, sp.sparkle_c1, 0.94),
+        (theta + math.pi - 1.18, 1.18, sp.sparkle_c2, 0.94),
     )
     for start_a, sweep_a, color_hex, alpha in arc_specs:
-        d_arc = sd_ring_arc(canvas.nx, canvas.ny, cx, cy, orbit_r, 0.015 * star_scale, start_a, sweep_a)
+        d_arc = sd_ring_arc(canvas.nx, canvas.ny, cx, cy, orbit_r, 0.016 * star_scale, start_a, sweep_a)
         canvas.paint_sdf_element(
             canvas.to_px(d_arc),
             color_hex,
             alpha=alpha,
             rim_w=rim_w,
-            halo_w=halo_w,
+            halo_w=0.0,
             rim_color=sp.rim,
             halo_color=sp.halo,
-            halo_alpha=sp.halo_alpha,
+            halo_alpha=0.0,
+            shadow_alpha=sp.shadow_alpha * 0.75,
+            shadow_color=sp.shadow_color,
         )
 
-    # Orbiting curved Gemini 4-point sparkles
     if count == 2:
         orb_specs = ((0.0, 0.088, "gemini"), (math.pi, 0.068, "gold"))
     else:
@@ -651,7 +718,11 @@ def _draw_sparkle_swirl(
         sx = cx + orbit_r * math.cos(ang)
         sy = cy + orbit_r * math.sin(ang)
         r_dyn = r_out * star_scale * (0.93 + 0.12 * pulse)
-        fill = _gemini_grad(canvas, sx, sy, r_dyn, surface) if mode == "gemini" else (_gold_grad(canvas, sx, sy, r_dyn, surface) if mode == "gold" else sp.sparkle_c2)
+        fill = (
+            _gemini_grad(canvas, sx, sy, r_dyn, surface)
+            if mode == "gemini"
+            else (_gold_grad(canvas, sx, sy, r_dyn, surface) if mode == "gold" else sp.sparkle_c2)
+        )
         sparkle_layer(
             canvas,
             sx,
@@ -661,7 +732,7 @@ def _draw_sparkle_swirl(
             angle=ang * 0.5,
             halo=True,
             rim_w=rim_w,
-            halo_w=halo_w,
+            halo_w=0.0,
             concavity=0.020,
             surface=surface,
         )
@@ -678,29 +749,35 @@ def _draw_sparkle_vortex(
     surface: str = "light",
 ) -> None:
     sp = get_surface_palette(surface)
-    rim_w = _stroke_rim_w(canvas.size, factor=0.74)
-    halo_w = _stroke_halo_w(canvas.size, factor=1.30)
+    rim_fac = 0.62 if (surface == "light" and canvas.size <= 32) else 0.78
+    rim_w = _stroke_rim_w(canvas.size, factor=rim_fac)
     ring_r = 0.345 if with_companion_core else 0.315
 
-    arm_colors = (sp.sparkle_c0, sp.gold_c1, sp.sparkle_c2)
+    arm_colors = (sp.sparkle_c0, sp.sparkle_c1, sp.sparkle_c2) if surface == "dark" else (sp.sparkle_c0, sp.gold_c1, sp.sparkle_c2)
     for idx, col in enumerate(arm_colors):
         base_ang = theta + idx * (2.0 * math.pi / 3.0)
-        d_arc = sd_ring_arc(canvas.nx, canvas.ny, cx, cy, ring_r, 0.020, base_ang - 0.72, 0.96)
+        d_arc = sd_ring_arc(canvas.nx, canvas.ny, cx, cy, ring_r, 0.025, base_ang - 0.74, 1.00)
         canvas.paint_sdf_element(
             canvas.to_px(d_arc),
             col,
-            alpha=0.95,
+            alpha=0.98,
             rim_w=rim_w,
-            halo_w=halo_w,
+            halo_w=0.0,
             rim_color=sp.rim,
             halo_color=sp.halo,
-            halo_alpha=sp.halo_alpha,
+            halo_alpha=0.0,
+            shadow_alpha=sp.shadow_alpha * 0.85,
+            shadow_color=sp.shadow_color,
         )
 
         sx = cx + ring_r * math.cos(base_ang + 0.30)
         sy = cy + ring_r * math.sin(base_ang + 0.30)
-        r_out = 0.088 * (0.93 + 0.12 * pulse)
-        fill = _gemini_grad(canvas, sx, sy, r_out, surface) if idx == 0 else (_gold_grad(canvas, sx, sy, r_out, surface) if idx == 1 else col)
+        r_out = 0.094 * (0.93 + 0.12 * pulse)
+        fill = (
+            _gemini_grad(canvas, sx, sy, r_out, surface)
+            if idx == 0
+            else (_gold_grad(canvas, sx, sy, r_out, surface) if idx == 1 else col)
+        )
         sparkle_layer(
             canvas,
             sx,
@@ -710,14 +787,14 @@ def _draw_sparkle_vortex(
             angle=base_ang,
             halo=True,
             rim_w=rim_w,
-            halo_w=halo_w,
+            halo_w=0.0,
             concavity=0.020,
             surface=surface,
         )
 
     if not with_companion_core:
-        # Pure-Sparkle central rotating curved Gemini 4-point star (glare-free continuous gradient!)
-        core_r = 0.195 * (0.94 + 0.08 * pulse)
+        core_r = 0.215 * (0.94 + 0.08 * pulse)
+        core_rim_fac = 0.68 if (surface == "light" and canvas.size <= 32) else 0.88
         sparkle_layer(
             canvas,
             cx,
@@ -726,45 +803,45 @@ def _draw_sparkle_vortex(
             fill_color=_gemini_grad(canvas, cx, cy, core_r, surface),
             angle=theta * 0.5,
             halo=True,
-            rim_w=_stroke_rim_w(canvas.size, factor=0.86),
-            halo_w=_stroke_halo_w(canvas.size, factor=1.30),
+            rim_w=_stroke_rim_w(canvas.size, factor=core_rim_fac),
+            halo_w=0.0,
             concavity=0.020,
             surface=surface,
         )
 
 
 # ---------------------------------------------------------------------------
-# Curated motion timelines (expressive roles animate, precision roles stay steady)
+# Curated motion timelines (30 FPS & 60 FPS dual-rate support)
 # ---------------------------------------------------------------------------
 
 
-def build_role_timeline(theme: str, role: str) -> MotionTimeline | None:
+def build_role_timeline(theme: str, role: str, *, fps: int = BASE_FPS) -> MotionTimeline | None:
     family, _ = theme_parts(theme)
 
     if family == "Pure-Sparkle":
         if role == "Arrow":
-            return build_sparkle_idle_timeline(rest_jiffies=96)
+            return build_sparkle_idle_timeline(rest_jiffies=96, fps=fps)
         if role == "AppStarting":
-            return build_swirl_timeline(n_frames=30, rate=JIFFIES_PER_FRAME, companion_sway=False)
+            return build_swirl_timeline(n_frames=30, companion_sway=False, fps=fps)
         if role == "Wait":
-            return build_vortex_timeline(n_frames=32, rate=JIFFIES_PER_FRAME, vortex_morph=1.0)
+            return build_vortex_timeline(n_frames=32, vortex_morph=1.0, fps=fps)
         if role == "Hand":
-            return build_sparkle_hand_timeline(rest_jiffies=58)
+            return build_sparkle_hand_timeline(rest_jiffies=58, fps=fps)
         return None
 
     # Soft-Companion: 6 curated animated roles, 11 crisp steady roles
     if role == "Arrow":
-        return build_idle_blink_timeline(rest_jiffies=84, breathe_amp=0.024)
+        return build_idle_blink_timeline(rest_jiffies=84, breathe_amp=0.024, fps=fps)
     if role == "Help":
-        return build_curious_tilt_timeline(rest_jiffies=58, hold_jiffies=22, tilt_rad=0.12)
+        return build_curious_tilt_timeline(rest_jiffies=58, hold_jiffies=22, tilt_rad=0.12, fps=fps)
     if role == "AppStarting":
-        return build_swirl_timeline(n_frames=30, rate=JIFFIES_PER_FRAME, companion_sway=True)
+        return build_swirl_timeline(n_frames=30, companion_sway=True, fps=fps)
     if role == "Wait":
-        return build_vortex_timeline(n_frames=32, rate=JIFFIES_PER_FRAME, vortex_morph=1.0)
+        return build_vortex_timeline(n_frames=32, vortex_morph=1.0, fps=fps)
     if role == "No":
-        return build_hiss_timeline(rest_jiffies=44, peak_jiffies=16)
+        return build_hiss_timeline(rest_jiffies=44, peak_jiffies=16, fps=fps)
     if role == "Hand":
-        return build_excited_bounce_timeline(rest_jiffies=48, bounce_dy=-0.022)
+        return build_excited_bounce_timeline(rest_jiffies=48, bounce_dy=-0.022, fps=fps)
     return None
 
 
@@ -785,43 +862,45 @@ def _draw_static_primary(canvas: Canvas, theme: str, role: str) -> None:
         if role == "Wait":
             return
         if role == "Crosshair":
-            _draw_crosshair(canvas, 0.34, 0.34, arm_inner=0.238, arm_outer=0.272, arm_r=0.014, dot_r=0.014, surface=surface)
+            _draw_crosshair(canvas, 0.34, 0.34, ring_r=0.192, tick_outer=0.268, stroke_r=0.015, dot_r=0.016, surface=surface)
             return
         if role == "IBeam":
-            _draw_ibeam(canvas, 0.34, 0.34, scale=0.84, surface=surface)
+            _draw_ibeam(canvas, 0.34, 0.34, scale=0.88, surface=surface)
             return
         if role == "NWPen":
-            _draw_nwpen(canvas, 0.14, 0.52, length=0.34, width_r=0.042, show_sparkle=False, surface=surface)
+            _draw_nwpen(canvas, 0.14, 0.52, length=0.35, width_r=0.032, show_sparkle=False, surface=surface)
             return
         if role == "No":
-            _draw_no_badge(canvas, 0.32, 0.32, radius=0.195, thickness=0.025, surface=surface)
+            _draw_no_badge(canvas, 0.32, 0.32, radius=0.195, thickness=0.026, surface=surface)
             return
         if role == "SizeNS":
-            _draw_double_arrow(canvas, 0.34, 0.34, half_len=0.230, head_len=0.088, head_w=0.090, shaft_r=0.024, tip_r=0.026, angle=0.0, surface=surface)
+            _draw_resize_arrows(canvas, 0.34, 0.34, outer_tip=0.244, inner_gap=0.056, wing_w=0.074, wing_h=0.068, stroke_r=0.018, angle=0.0, surface=surface)
             return
         if role == "SizeWE":
-            _draw_double_arrow(canvas, 0.34, 0.34, half_len=0.230, head_len=0.088, head_w=0.090, shaft_r=0.024, tip_r=0.026, angle=math.pi * 0.5, surface=surface)
+            _draw_resize_arrows(canvas, 0.34, 0.34, outer_tip=0.244, inner_gap=0.056, wing_w=0.074, wing_h=0.068, stroke_r=0.018, angle=math.pi * 0.5, surface=surface)
             return
         if role == "SizeNWSE":
-            _draw_double_arrow(canvas, 0.34, 0.34, half_len=0.234, head_len=0.088, head_w=0.090, shaft_r=0.024, tip_r=0.026, angle=-math.pi * 0.25, surface=surface)
+            _draw_resize_arrows(canvas, 0.34, 0.34, outer_tip=0.248, inner_gap=0.058, wing_w=0.074, wing_h=0.068, stroke_r=0.018, angle=-math.pi * 0.25, surface=surface)
             return
         if role == "SizeNESW":
-            _draw_double_arrow(canvas, 0.34, 0.34, half_len=0.234, head_len=0.088, head_w=0.090, shaft_r=0.024, tip_r=0.026, angle=math.pi * 0.25, surface=surface)
+            _draw_resize_arrows(canvas, 0.34, 0.34, outer_tip=0.248, inner_gap=0.058, wing_w=0.074, wing_h=0.068, stroke_r=0.018, angle=math.pi * 0.25, surface=surface)
             return
         if role == "SizeAll":
-            _draw_size_all(canvas, 0.34, 0.34, half_len=0.278, head_len=0.056, head_w=0.052, shaft_r=0.014, tip_r=0.014, surface=surface)
+            _draw_size_all(canvas, 0.34, 0.34, outer_tip=0.275, inner_gap=0.056, wing_w=0.066, wing_h=0.062, stroke_r=0.016, surface=surface)
             return
         if role == "UpArrow":
-            _draw_up_arrow(canvas, 0.34, 0.14, height=0.40, head_len=0.16, head_w=0.142, shaft_r=0.036, tip_r=0.032, surface=surface)
+            _draw_up_arrow(canvas, 0.34, 0.12, height=0.42, wing_w=0.095, wing_h=0.090, stroke_r=0.019, surface=surface)
             return
         if role == "Hand":
-            _draw_hand(canvas, 0.26, 0.10, scale=0.84, surface=surface)
+            _draw_hand(canvas, 0.25, 0.10, scale=0.84, surface=surface)
             return
         if role == "Pin":
-            _draw_pin(canvas, 0.34, 0.56, scale=0.90, surface=surface)
+            _draw_hand(canvas, 0.25, 0.10, scale=0.80, surface=surface, show_cuff=False)
+            _draw_pin_badge(canvas, 0.585, 0.215, scale=0.92, surface=surface)
             return
         if role == "Person":
-            _draw_person(canvas, 0.34, 0.34, scale=0.90, surface=surface)
+            _draw_hand(canvas, 0.25, 0.10, scale=0.80, surface=surface, show_cuff=False)
+            _draw_person_badge(canvas, 0.585, 0.220, scale=0.92, surface=surface)
             return
 
     # Pure-Sparkle family
@@ -838,47 +917,45 @@ def _draw_static_primary(canvas: Canvas, theme: str, role: str) -> None:
     if role == "Wait":
         return
     if role == "Crosshair":
-        _draw_crosshair(canvas, 0.50, 0.50, arm_inner=0.245, arm_outer=0.395, arm_r=0.022, dot_r=0.018, surface=surface)
-        sr = 0.068
-        sparkle_layer(canvas, 0.79, 0.21, sr, fill_color=_gold_grad(canvas, 0.79, 0.21, sr, surface), rim_w=_stroke_rim_w(canvas.size, factor=0.70), halo_w=_stroke_halo_w(canvas.size, factor=0.78), surface=surface)
+        _draw_crosshair(canvas, 0.50, 0.50, ring_r=0.220, tick_outer=0.350, stroke_r=0.020, dot_r=0.026, surface=surface)
         return
     if role == "IBeam":
         _draw_ibeam(canvas, 0.50, 0.50, scale=1.42, surface=surface)
         return
     if role == "NWPen":
-        _draw_nwpen(canvas, 0.18, 0.82, length=0.68, width_r=0.058, show_sparkle=True, surface=surface)
+        _draw_nwpen(canvas, 0.18, 0.82, length=0.68, width_r=0.044, show_sparkle=True, surface=surface)
         return
     if role == "No":
-        _draw_no_badge(canvas, 0.50, 0.50, radius=0.31, thickness=0.046, surface=surface)
+        _draw_no_badge(canvas, 0.50, 0.50, radius=0.30, thickness=0.044, surface=surface)
         return
     if role == "SizeNS":
-        _draw_double_arrow(canvas, 0.50, 0.50, half_len=0.37, head_len=0.135, head_w=0.135, shaft_r=0.032, tip_r=0.034, angle=0.0, center_dot=True, surface=surface)
+        _draw_resize_arrows(canvas, 0.50, 0.50, outer_tip=0.350, inner_gap=0.072, wing_w=0.104, wing_h=0.096, stroke_r=0.023, angle=0.0, surface=surface)
         return
     if role == "SizeWE":
-        _draw_double_arrow(canvas, 0.50, 0.50, half_len=0.37, head_len=0.135, head_w=0.135, shaft_r=0.032, tip_r=0.034, angle=math.pi * 0.5, center_dot=True, surface=surface)
+        _draw_resize_arrows(canvas, 0.50, 0.50, outer_tip=0.350, inner_gap=0.072, wing_w=0.104, wing_h=0.096, stroke_r=0.023, angle=math.pi * 0.5, surface=surface)
         return
     if role == "SizeNWSE":
-        _draw_double_arrow(canvas, 0.50, 0.50, half_len=0.37, head_len=0.135, head_w=0.135, shaft_r=0.032, tip_r=0.034, angle=-math.pi * 0.25, center_dot=True, surface=surface)
+        _draw_resize_arrows(canvas, 0.50, 0.50, outer_tip=0.355, inner_gap=0.074, wing_w=0.104, wing_h=0.096, stroke_r=0.023, angle=-math.pi * 0.25, surface=surface)
         return
     if role == "SizeNESW":
-        _draw_double_arrow(canvas, 0.50, 0.50, half_len=0.37, head_len=0.135, head_w=0.135, shaft_r=0.032, tip_r=0.034, angle=math.pi * 0.25, center_dot=True, surface=surface)
+        _draw_resize_arrows(canvas, 0.50, 0.50, outer_tip=0.355, inner_gap=0.074, wing_w=0.104, wing_h=0.096, stroke_r=0.023, angle=math.pi * 0.25, surface=surface)
         return
     if role == "SizeAll":
-        _draw_size_all(canvas, 0.50, 0.50, half_len=0.375, head_len=0.120, head_w=0.112, shaft_r=0.030, tip_r=0.032, surface=surface)
+        _draw_size_all(canvas, 0.50, 0.50, outer_tip=0.368, inner_gap=0.070, wing_w=0.092, wing_h=0.086, stroke_r=0.021, surface=surface)
         return
     if role == "UpArrow":
-        _draw_up_arrow(canvas, 0.50, 0.12, height=0.72, head_len=0.25, head_w=0.215, shaft_r=0.052, tip_r=0.038, surface=surface)
+        _draw_up_arrow(canvas, 0.50, 0.14, height=0.70, wing_w=0.145, wing_h=0.135, stroke_r=0.025, surface=surface)
         return
     if role == "Hand":
         _draw_hand(canvas, 0.36, 0.10, scale=1.35, surface=surface)
         return
     if role == "Pin":
-        _draw_pin(canvas, 0.50, 0.84, scale=1.45, surface=surface)
+        _draw_hand(canvas, 0.34, 0.11, scale=1.24, surface=surface, show_cuff=False)
+        _draw_pin_badge(canvas, 0.745, 0.300, scale=1.36, surface=surface)
         return
     if role == "Person":
-        _draw_person(canvas, 0.50, 0.36, scale=1.42, surface=surface)
-        sr = 0.068
-        sparkle_layer(canvas, 0.77, 0.24, sr, fill_color=_gold_grad(canvas, 0.77, 0.24, sr, surface), rim_w=_stroke_rim_w(canvas.size, factor=0.70), halo_w=_stroke_halo_w(canvas.size, factor=0.78), surface=surface)
+        _draw_hand(canvas, 0.34, 0.11, scale=1.24, surface=surface, show_cuff=False)
+        _draw_person_badge(canvas, 0.745, 0.305, scale=1.36, surface=surface)
         return
 
     raise ValueError(f"Unsupported theme/role pair: {(theme, role)!r}")
@@ -890,7 +967,6 @@ def _draw_dynamic_sdf_overlay(canvas: Canvas, theme: str, role: str, pose: Compa
 
     if family == "Pure-Sparkle":
         if role == "Arrow":
-            # Hero glare-free curved Gemini 4-point sparkle (subtle breathing bloom)
             hc_x, hc_y = 0.675, 0.635
             hc_r = 0.212 * (0.985 + 0.065 * pose.sparkle_pulse)
             sparkle_layer(
@@ -901,11 +977,10 @@ def _draw_dynamic_sdf_overlay(canvas: Canvas, theme: str, role: str, pose: Compa
                 fill_color=_gemini_grad(canvas, hc_x, hc_y, hc_r, surface),
                 angle=pose.sparkle_angle * 0.25,
                 rim_w=_stroke_rim_w(canvas.size, factor=0.80),
-                halo_w=_stroke_halo_w(canvas.size, factor=0.82),
+                halo_w=0.0,
                 concavity=0.020,
                 surface=surface,
             )
-            # Mini warm-gold companion sparkle (gentle shimmer twist)
             mc_x, mc_y = 0.815, 0.365
             mc_r = 0.092 * (0.96 + 0.14 * pose.sparkle_pulse)
             sparkle_layer(
@@ -916,7 +991,7 @@ def _draw_dynamic_sdf_overlay(canvas: Canvas, theme: str, role: str, pose: Compa
                 fill_color=_gold_grad(canvas, mc_x, mc_y, mc_r, surface),
                 angle=pose.sparkle_angle,
                 rim_w=_stroke_rim_w(canvas.size, factor=0.68),
-                halo_w=_stroke_halo_w(canvas.size, factor=0.68),
+                halo_w=0.0,
                 concavity=0.020,
                 surface=surface,
             )
@@ -953,7 +1028,7 @@ def _draw_dynamic_sdf_overlay(canvas: Canvas, theme: str, role: str, pose: Compa
                 fill_color=_gemini_grad(canvas, sx, sy, sr, surface),
                 angle=pose.sparkle_angle,
                 rim_w=_stroke_rim_w(canvas.size, factor=0.72),
-                halo_w=_stroke_halo_w(canvas.size, factor=0.76),
+                halo_w=0.0,
                 concavity=0.020,
                 surface=surface,
             )
@@ -994,7 +1069,7 @@ def _draw_dynamic_sdf_overlay(canvas: Canvas, theme: str, role: str, pose: Compa
             angle=pose.sparkle_angle,
             alpha=min(1.0, pose.sparkle_pulse),
             rim_w=_stroke_rim_w(canvas.size, factor=0.68),
-            halo_w=_stroke_halo_w(canvas.size, factor=0.72),
+            halo_w=0.0,
             surface=surface,
         )
     elif role == "Hand" and pose.sparkle_pulse > 0.15:
@@ -1009,7 +1084,7 @@ def _draw_dynamic_sdf_overlay(canvas: Canvas, theme: str, role: str, pose: Compa
             angle=pose.sparkle_angle,
             alpha=min(1.0, pose.sparkle_pulse),
             rim_w=_stroke_rim_w(canvas.size, factor=0.68),
-            halo_w=_stroke_halo_w(canvas.size, factor=0.72),
+            halo_w=0.0,
             surface=surface,
         )
 
@@ -1034,6 +1109,8 @@ def _apply_avatar_companion(rgba: np.ndarray, theme: str, role: str, pose: Compa
         cx, cy, ratio = (0.50, 0.50, 0.46)
     elif role == "No":
         cx, cy, ratio = (0.66, 0.66, 0.56)
+    elif role in ("Crosshair", "SizeAll"):
+        cx, cy, ratio = (0.695, 0.695, 0.52)
 
     return composite_avatar(
         rgba,
@@ -1084,28 +1161,53 @@ def _make_static_base_cache(theme: str, role: str, sizes: tuple[int, ...], super
     return cache
 
 
+def _render_timeline_to_ani(
+    theme: str,
+    role: str,
+    timeline: MotionTimeline,
+    out_path: Path,
+    *,
+    supersample: int,
+    base_cache: dict[int, Canvas],
+    hs_map: dict[int, tuple[int, int]],
+) -> None:
+    timeline.validate()
+    frame_cur_bytes: list[bytes] = []
+    for pose in timeline.frames:
+        imgs = {
+            sz: render_role_frame(theme, role, sz, pose, supersample=supersample, base_canvas=base_cache[sz])
+            for sz in ANI_SIZES
+        }
+        frame_cur_bytes.append(encode_cur(imgs, hs_map))
+    write_ani(out_path, frame_cur_bytes, list(timeline.seq), list(timeline.rates), default_rate=timeline.default_rate)
+
+
 def build_theme(
     theme: str,
     output_dir: str | Path,
     *,
     supersample: int = 4,
+    fps_modes: tuple[int, ...] = SUPPORTED_FPS,
     progress_cb: Callable[[str], None] | None = None,
 ) -> Path:
-    """Generate all 17 roles, Normal-Still.cur, and Scheme.json for `theme` into `output_dir`."""
+    """Generate all 17 roles (shared static .cur + 30 FPS & 60 FPS .ani), Normal-Still.cur, and manifests."""
     if theme not in THEME_NAMES:
         raise ValueError(f"Unknown theme {theme!r}")
+    for fps in fps_modes:
+        if fps not in SUPPORTED_FPS:
+            raise ValueError(f"Unsupported fps={fps!r}; expected subset of {SUPPORTED_FPS}")
 
     theme_dir = Path(output_dir)
     theme_dir.mkdir(parents=True, exist_ok=True)
-    # Clean stale files from old theme layouts inside output_dir
-    for sub in ("Motions", "Shapes"):
+    for sub in ("Motions", "Motions-60fps", "Shapes"):
         p = theme_dir / sub
         if p.is_dir():
             for old_f in p.iterdir():
                 if old_f.is_file():
                     old_f.unlink()
 
-    role_map = ROLE_FILES[theme]
+    role_map_30 = ROLE_FILES[theme]
+    role_map_60 = ROLE_FILES_60FPS[theme]
 
     if progress_cb:
         progress_cb(f"[{theme}] Normal-Still.cur")
@@ -1113,31 +1215,61 @@ def build_theme(
     write_cur(theme_dir / "Normal-Still.cur", still_imgs, hotspots_for_sizes(theme, "Arrow", CUR_SIZES))
 
     for role in CANONICAL_ROLES:
-        rel_path = role_map[role]
-        out_path = theme_dir / rel_path
-        if progress_cb:
-            progress_cb(f"[{theme}] {role} -> {rel_path}")
-
-        timeline = build_role_timeline(theme, role)
-        if timeline is None:
+        rel_30 = role_map_30[role]
+        timeline_30 = build_role_timeline(theme, role, fps=30)
+        if timeline_30 is None:
+            if progress_cb:
+                progress_cb(f"[{theme}] {role} -> {rel_30} (shared static)")
             imgs = {sz: render_role_frame(theme, role, sz, CompanionPose(), supersample=supersample) for sz in CUR_SIZES}
-            write_cur(out_path, imgs, hotspots_for_sizes(theme, role, CUR_SIZES))
-        else:
-            timeline.validate()
-            hs_map = hotspots_for_sizes(theme, role, ANI_SIZES)
-            base_cache = _make_static_base_cache(theme, role, ANI_SIZES, supersample)
-            frame_cur_bytes: list[bytes] = []
-            for pose in timeline.frames:
-                imgs = {
-                    sz: render_role_frame(theme, role, sz, pose, supersample=supersample, base_canvas=base_cache[sz])
-                    for sz in ANI_SIZES
-                }
-                frame_cur_bytes.append(encode_cur(imgs, hs_map))
-            write_ani(out_path, frame_cur_bytes, list(timeline.seq), list(timeline.rates), default_rate=timeline.default_rate)
+            write_cur(theme_dir / rel_30, imgs, hotspots_for_sizes(theme, role, CUR_SIZES))
+            continue
 
-    scheme_payload = {
-        "Theme": theme,
-        "Roles": {role: role_map[role] for role in CANONICAL_ROLES},
-    }
-    (theme_dir / "Scheme.json").write_text(json.dumps(scheme_payload, indent=2) + "\n", encoding="utf-8")
+        hs_map = hotspots_for_sizes(theme, role, ANI_SIZES)
+        base_cache = _make_static_base_cache(theme, role, ANI_SIZES, supersample)
+
+        if 30 in fps_modes:
+            if progress_cb:
+                progress_cb(f"[{theme}] {role} (30 FPS) -> {rel_30}")
+            _render_timeline_to_ani(
+                theme,
+                role,
+                timeline_30,
+                theme_dir / rel_30,
+                supersample=supersample,
+                base_cache=base_cache,
+                hs_map=hs_map,
+            )
+
+        if 60 in fps_modes:
+            rel_60 = role_map_60[role]
+            timeline_60 = build_role_timeline(theme, role, fps=60)
+            assert timeline_60 is not None
+            if progress_cb:
+                progress_cb(f"[{theme}] {role} (60 FPS) -> {rel_60}")
+            _render_timeline_to_ani(
+                theme,
+                role,
+                timeline_60,
+                theme_dir / rel_60,
+                supersample=supersample,
+                base_cache=base_cache,
+                hs_map=hs_map,
+            )
+
+    if 30 in fps_modes:
+        scheme_30 = {
+            "Theme": theme,
+            "Fps": 30,
+            "Roles": {role: role_map_30[role] for role in CANONICAL_ROLES},
+        }
+        (theme_dir / "Scheme.json").write_text(json.dumps(scheme_30, indent=2) + "\n", encoding="utf-8")
+
+    if 60 in fps_modes:
+        scheme_60 = {
+            "Theme": theme,
+            "Fps": 60,
+            "Roles": {role: role_map_60[role] for role in CANONICAL_ROLES},
+        }
+        (theme_dir / "Scheme-60fps.json").write_text(json.dumps(scheme_60, indent=2) + "\n", encoding="utf-8")
+
     return theme_dir

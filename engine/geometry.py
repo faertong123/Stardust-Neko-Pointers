@@ -369,6 +369,42 @@ class Canvas:
         src = _to_premul_array(fill_color, self.shape, alpha_mul=alpha)
         self.composite_premul(src, cov)
 
+    def paint_drop_shadow(
+        self,
+        d_px: np.ndarray,
+        *,
+        dx_px: float,
+        dy_px: float,
+        spread_px: float = 0.0,
+        blur_px: float = 1.4,
+        color: str = "#130B24",
+        alpha: float = 0.22,
+    ) -> None:
+        """Composite a fast vectorized soft Fluent elevation drop shadow from an SDF field."""
+        if alpha <= 0.0:
+            return
+        h, w = d_px.shape
+        sx = int(round(float(dx_px) * self.supersample))
+        sy = int(round(float(dy_px) * self.supersample))
+
+        shifted = np.full((h, w), 1e4, dtype=np.float32)
+        src_y0 = max(0, -sy)
+        src_y1 = min(h, h - sy)
+        dst_y0 = max(0, sy)
+        dst_y1 = dst_y0 + max(0, src_y1 - src_y0)
+
+        src_x0 = max(0, -sx)
+        src_x1 = min(w, w - sx)
+        dst_x0 = max(0, sx)
+        dst_x1 = dst_x0 + max(0, src_x1 - src_x0)
+
+        if src_y1 > src_y0 and src_x1 > src_x0:
+            shifted[dst_y0:dst_y1, dst_x0:dst_x1] = d_px[src_y0:src_y1, src_x0:src_x1]
+
+        cov = self.coverage(shifted - float(spread_px), aa_px=max(0.5, float(blur_px)))
+        src = _to_premul_array(color, self.shape, alpha_mul=alpha)
+        self.composite_premul(src, cov)
+
     def paint_sdf_element(
         self,
         d_px: np.ndarray,
@@ -380,16 +416,33 @@ class Canvas:
         rim_color: str = HALO_SPEC.rim_color,
         halo_color: str = HALO_SPEC.outer_color,
         halo_alpha: float = HALO_SPEC.outer_alpha,
+        shadow_alpha: float = 0.0,
+        shadow_color: str = "#130B24",
+        shadow_dx: float | None = None,
+        shadow_dy: float | None = None,
+        shadow_blur: float | None = None,
         companion: bool = False,
         draw_halo: bool = True,
         draw_rim: bool = True,
         aa_px: float = 0.28,
     ) -> None:
-        """Composite outer pearl halo -> inner plum dark rim -> core fill."""
+        """Composite soft drop shadow -> optional outer halo -> structural rim -> core fill."""
         rw = HALO_SPEC.rim_width(self.size, companion=companion) if rim_w is None else float(rim_w)
         hw = HALO_SPEC.outer_width(self.size) if halo_w is None else float(halo_w)
 
-        if draw_halo and hw > 0.0:
+        if shadow_alpha > 0.0:
+            sc = self.scale
+            self.paint_drop_shadow(
+                d_px,
+                dx_px=(0.45 * sc if shadow_dx is None else float(shadow_dx)),
+                dy_px=(0.82 * sc if shadow_dy is None else float(shadow_dy)),
+                spread_px=(rw if draw_rim else 0.0) + 0.12 * sc,
+                blur_px=(max(0.95, 1.35 * sc) if shadow_blur is None else float(shadow_blur)),
+                color=shadow_color,
+                alpha=shadow_alpha,
+            )
+
+        if draw_halo and hw > 0.0 and halo_alpha > 0.0:
             d_halo = d_px - ((rw if draw_rim else 0.0) + hw)
             self.paint_mask(d_halo, halo_color, alpha=halo_alpha, aa_px=aa_px)
         if draw_rim and rw > 0.0:
@@ -478,7 +531,7 @@ def render_pointer(
     accent_tint: float = 0.0,
     surface: str = "light",
 ) -> None:
-    """Render glare-free modern tailless soft-rounded pointer for Light or Dark surfaces."""
+    """Render sleek 2-layer Fluent modern tailless pointer with soft elevation shadow."""
     sp = get_surface_palette(surface)
     sc = canvas.size / 32.0
     d_px = canvas.to_px(soft_modern_pointer_sdf(canvas.nx, canvas.ny, tip=tip, scale=scale, angle=angle))
@@ -489,16 +542,17 @@ def render_pointer(
         c2 = np.array(hex_to_rgb(PALETTE["amethyst_soft"].hex), dtype=np.float32) / 255.0
         grad[..., :3] = grad[..., :3] * (1.0 - accent_tint * t[..., None]) + c2 * (accent_tint * t[..., None])
 
-    rim_w = max(0.70, 0.86 * sc) if surface == "dark" else max(0.70, 0.84 * sc)
-    halo_w = max(0.62, 0.78 * sc) if surface == "dark" else max(0.60, 0.72 * sc)
+    rim_w = max(0.72, 0.84 * sc) if surface == "dark" else max(0.68, 0.78 * sc)
     canvas.paint_sdf_element(
         d_px,
         grad,
         rim_w=rim_w,
-        halo_w=halo_w,
+        halo_w=0.0,
         rim_color=sp.rim,
         halo_color=sp.halo,
-        halo_alpha=sp.halo_alpha,
+        halo_alpha=0.0,
+        shadow_alpha=sp.shadow_alpha,
+        shadow_color=sp.shadow_color,
         companion=False,
     )
 
@@ -687,8 +741,8 @@ def sparkle_layer(
     d_px = canvas.to_px(d_star)
     if halo:
         sc = canvas.size / 32.0
-        rw = max(0.55, 0.70 * sc) if rim_w is None else float(rim_w)
-        hw = max(0.45, 0.60 * sc) if halo_w is None else float(halo_w)
+        rw = max(0.55, 0.68 * sc) if rim_w is None else float(rim_w)
+        hw = 0.0 if halo_w is None else float(halo_w)
         canvas.paint_sdf_element(
             d_px,
             fill_color,
@@ -697,7 +751,9 @@ def sparkle_layer(
             halo_w=hw,
             rim_color=sp.rim,
             halo_color=sp.halo,
-            halo_alpha=sp.halo_alpha,
+            halo_alpha=sp.halo_alpha if hw > 0.0 else 0.0,
+            shadow_alpha=sp.shadow_alpha * 0.85 * alpha,
+            shadow_color=sp.shadow_color,
             companion=False,
         )
     else:

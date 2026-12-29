@@ -57,10 +57,10 @@ _SOFT_HOTSPOTS = {
     "SizeNWSE": (0.34, 0.34),
     "SizeNESW": (0.34, 0.34),
     "SizeAll": (0.34, 0.34),
-    "UpArrow": (0.34, 0.14),
-    "Hand": (0.26, 0.10),
-    "Pin": (0.34, 0.56),
-    "Person": (0.34, 0.34),
+    "UpArrow": (0.34, 0.12),
+    "Hand": (0.25, 0.10),
+    "Pin": (0.25, 0.10),
+    "Person": (0.25, 0.10),
 }
 
 _PURE_HOTSPOTS = {
@@ -77,10 +77,10 @@ _PURE_HOTSPOTS = {
     "SizeNWSE": (0.50, 0.50),
     "SizeNESW": (0.50, 0.50),
     "SizeAll": (0.50, 0.50),
-    "UpArrow": (0.50, 0.12),
+    "UpArrow": (0.50, 0.14),
     "Hand": (0.36, 0.10),
-    "Pin": (0.50, 0.84),
-    "Person": (0.50, 0.36),
+    "Pin": (0.34, 0.11),
+    "Person": (0.34, 0.11),
 }
 
 HOTSPOTS_NORM = {
@@ -395,13 +395,15 @@ class TestBinaryAndWin32(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.user32, cls.gdi32 = _setup_win32()
 
-    def _load_scheme(self, theme_name: str) -> tuple[Path, dict]:
+    def _load_scheme(self, theme_name: str, fps: int = 30) -> tuple[Path, dict]:
         theme_dir = THEMES_DIR / theme_name
         self.assertTrue(theme_dir.is_dir(), f"Missing theme directory: {theme_dir}")
-        scheme_path = theme_dir / "Scheme.json"
-        self.assertTrue(scheme_path.is_file(), f"Missing Scheme.json: {scheme_path}")
+        manifest_name = "Scheme-60fps.json" if fps == 60 else "Scheme.json"
+        scheme_path = theme_dir / manifest_name
+        self.assertTrue(scheme_path.is_file(), f"Missing {manifest_name}: {scheme_path}")
         scheme = json.loads(scheme_path.read_text(encoding="utf-8"))
         self.assertEqual(scheme.get("Theme"), theme_name)
+        self.assertEqual(scheme.get("Fps"), fps)
         roles = scheme.get("Roles")
         self.assertIsInstance(roles, dict)
         self.assertEqual(set(roles.keys()), set(CANONICAL_ROLES))
@@ -409,19 +411,26 @@ class TestBinaryAndWin32(unittest.TestCase):
 
     def test_all_four_themes_and_17_role_manifests_exist(self) -> None:
         for theme_name in THEME_NAMES:
-            with self.subTest(theme=theme_name):
-                theme_dir, scheme = self._load_scheme(theme_name)
-                normal_still = theme_dir / "Normal-Still.cur"
-                self.assertTrue(normal_still.is_file(), f"Missing {normal_still}")
-                ani_roles = SOFT_ANI_ROLES if theme_name.startswith("Soft-Companion") else PURE_ANI_ROLES
-                for role in CANONICAL_ROLES:
-                    rel = scheme["Roles"][role]
-                    asset = theme_dir / rel
-                    self.assertTrue(asset.is_file(), f"{theme_name} role {role} missing asset: {asset}")
-                    if role in ani_roles:
-                        self.assertTrue(rel.startswith("Motions/") and rel.endswith(".ani"), f"{theme_name}/{role} -> {rel}")
-                    else:
-                        self.assertTrue(rel.startswith("Shapes/") and rel.endswith(".cur"), f"{theme_name}/{role} -> {rel}")
+            for fps, expected_ani_dir in ((30, "Motions/"), (60, "Motions-60fps/")):
+                with self.subTest(theme=theme_name, fps=fps):
+                    theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
+                    normal_still = theme_dir / "Normal-Still.cur"
+                    self.assertTrue(normal_still.is_file(), f"Missing {normal_still}")
+                    ani_roles = SOFT_ANI_ROLES if theme_name.startswith("Soft-Companion") else PURE_ANI_ROLES
+                    for role in CANONICAL_ROLES:
+                        rel = scheme["Roles"][role]
+                        asset = theme_dir / rel
+                        self.assertTrue(asset.is_file(), f"{theme_name}@{fps}fps role {role} missing asset: {asset}")
+                        if role in ani_roles:
+                            self.assertTrue(
+                                rel.startswith(expected_ani_dir) and rel.endswith(".ani"),
+                                f"{theme_name}@{fps}fps/{role} -> {rel}",
+                            )
+                        else:
+                            self.assertTrue(
+                                rel.startswith("Shapes/") and rel.endswith(".cur"),
+                                f"{theme_name}@{fps}fps/{role} -> {rel}",
+                            )
 
     def test_cur_headers_pixels_hotspots_and_and_masks(self) -> None:
         for theme_name in THEME_NAMES:
@@ -445,56 +454,61 @@ class TestBinaryAndWin32(unittest.TestCase):
 
     def test_ani_riff_structure_seq_rate_reuse_and_frames(self) -> None:
         for theme_name in THEME_NAMES:
-            theme_dir, scheme = self._load_scheme(theme_name)
-            for role, rel in scheme["Roles"].items():
-                if not rel.lower().endswith(".ani"):
-                    continue
-                ani_path = theme_dir / rel
-                with self.subTest(theme=theme_name, role=role, file=ani_path.name):
-                    parsed = parse_ani_bytes(ani_path.read_bytes())
-                    anih = parsed["anih"]
-                    rates = parsed["rates"]
-                    seq = parsed["seq"]
-                    frames = parsed["frames"]
+            for fps, expected_rate in ((30, 2), (60, 1)):
+                theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
+                for role, rel in scheme["Roles"].items():
+                    if not rel.lower().endswith(".ani"):
+                        continue
+                    ani_path = theme_dir / rel
+                    with self.subTest(theme=theme_name, fps=fps, role=role, file=rel):
+                        parsed = parse_ani_bytes(ani_path.read_bytes())
+                        anih = parsed["anih"]
+                        rates = parsed["rates"]
+                        seq = parsed["seq"]
+                        frames = parsed["frames"]
 
-                    self.assertIsNotNone(anih, "Missing anih chunk")
-                    self.assertIsNotNone(rates, "Missing rate chunk")
-                    self.assertIsNotNone(seq, "Missing seq chunk")
-                    self.assertIsNotNone(frames, "Missing LIST fram chunk")
+                        self.assertIsNotNone(anih, "Missing anih chunk")
+                        self.assertIsNotNone(rates, "Missing rate chunk")
+                        self.assertIsNotNone(seq, "Missing seq chunk")
+                        self.assertIsNotNone(frames, "Missing LIST fram chunk")
 
-                    self.assertEqual(anih["cbSize"], 36)
-                    self.assertEqual(anih["bfAttributes"], 0x03)
-                    self.assertEqual(anih["iDispRate"], 2)
-                    self.assertEqual(anih["iBitCount"], 32)
-                    self.assertEqual(anih["nPlanes"], 1)
-                    self.assertEqual(anih["nFrames"], len(frames))
-                    self.assertEqual(anih["nSteps"], len(seq))
-                    self.assertEqual(len(rates), anih["nSteps"])
-                    self.assertGreater(anih["nFrames"], 0)
-                    self.assertGreater(anih["nSteps"], 0)
+                        self.assertEqual(anih["cbSize"], 36)
+                        self.assertEqual(anih["bfAttributes"], 0x03)
+                        self.assertEqual(anih["iDispRate"], expected_rate)
+                        self.assertEqual(anih["iBitCount"], 32)
+                        self.assertEqual(anih["nPlanes"], 1)
+                        self.assertEqual(anih["nFrames"], len(frames))
+                        self.assertEqual(anih["nSteps"], len(seq))
+                        self.assertEqual(len(rates), anih["nSteps"])
+                        self.assertGreater(anih["nFrames"], 0)
+                        self.assertGreater(anih["nSteps"], 0)
 
-                    for r in rates:
-                        self.assertGreaterEqual(r, 2)
-                    for idx in seq:
-                        self.assertGreaterEqual(idx, 0)
-                        self.assertLess(idx, anih["nFrames"])
+                        for r in rates:
+                            self.assertGreaterEqual(r, expected_rate)
+                        self.assertIn(expected_rate, rates)
+                        for idx in seq:
+                            self.assertGreaterEqual(idx, 0)
+                            self.assertLess(idx, anih["nFrames"])
 
-                    # Rest-hold animations must reuse rest frames via seq and/or rate > 2
-                    if role not in ("AppStarting", "Wait"):
-                        self.assertTrue(
-                            anih["nSteps"] > anih["nFrames"] or max(rates) > 2,
-                            f"{ani_path.name} does not use seq/rate rest-frame reuse "
-                            f"(nFrames={anih['nFrames']}, nSteps={anih['nSteps']}, max_rate={max(rates)})",
-                        )
+                        # Rest-hold animations must reuse rest frames via seq and/or rate > expected_rate
+                        if role not in ("AppStarting", "Wait"):
+                            self.assertTrue(
+                                anih["nSteps"] > anih["nFrames"] or max(rates) > expected_rate,
+                                f"{rel} does not use seq/rate rest-frame reuse "
+                                f"(nFrames={anih['nFrames']}, nSteps={anih['nSteps']}, max_rate={max(rates)})",
+                            )
+                        else:
+                            expected_loop_frames = (30 if role == "AppStarting" else 32) * (fps // 30)
+                            self.assertEqual(anih["nFrames"], expected_loop_frames)
 
-                    norm_xy = HOTSPOTS_NORM[theme_name][role]
-                    for f_idx, frame_bytes in enumerate(frames):
-                        entries = parse_cur_bytes(frame_bytes)
-                        self.assertEqual([e["width"] for e in entries], EXPECTED_ANI_SIZES)
-                        for e in entries:
-                            self.assertEqual(e["width"], e["height"])
-                            exp_xy = expected_hotspot(norm_xy, e["width"])
-                            verify_cur_pixels_and_mask(e, exp_xy)
+                        norm_xy = HOTSPOTS_NORM[theme_name][role]
+                        for frame_bytes in frames:
+                            entries = parse_cur_bytes(frame_bytes)
+                            self.assertEqual([e["width"] for e in entries], EXPECTED_ANI_SIZES)
+                            for e in entries:
+                                self.assertEqual(e["width"], e["height"])
+                                exp_xy = expected_hotspot(norm_xy, e["width"])
+                                verify_cur_pixels_and_mask(e, exp_xy)
 
     def _assert_draw_icon_ex_non_empty(self, hcursor: int, sz: int, label: str) -> None:
         hdc = self.gdi32.CreateCompatibleDC(None)
@@ -540,13 +554,21 @@ class TestBinaryAndWin32(unittest.TestCase):
         LR_LOADFROMFILE = 0x0010
 
         for theme_name in THEME_NAMES:
-            theme_dir, scheme = self._load_scheme(theme_name)
-            all_files = [theme_dir / "Normal-Still.cur"] + [
-                theme_dir / scheme["Roles"][r] for r in CANONICAL_ROLES
-            ]
+            theme_dir, scheme30 = self._load_scheme(theme_name, fps=30)
+            _, scheme60 = self._load_scheme(theme_name, fps=60)
+            seen: set[Path] = set()
+            all_files: list[Path] = []
+            for p in (
+                [theme_dir / "Normal-Still.cur"]
+                + [theme_dir / scheme30["Roles"][r] for r in CANONICAL_ROLES]
+                + [theme_dir / scheme60["Roles"][r] for r in CANONICAL_ROLES]
+            ):
+                if p not in seen:
+                    seen.add(p)
+                    all_files.append(p)
             for asset in all_files:
                 path_str = str(asset)
-                with self.subTest(theme=theme_name, file=asset.name):
+                with self.subTest(theme=theme_name, file=str(asset.relative_to(theme_dir))):
                     hcur = self.user32.LoadCursorFromFileW(path_str)
                     self.assertTrue(
                         bool(hcur),

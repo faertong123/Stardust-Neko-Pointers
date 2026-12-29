@@ -5,6 +5,9 @@
     [ValidateSet('', 'Soft-Companion-Light', 'Soft-Companion-Dark', 'Pure-Sparkle-Light', 'Pure-Sparkle-Dark')]
     [string]$Theme = '',
 
+    [ValidateSet('', '30', '60')]
+    [string]$Fps = '',
+
     [ValidateSet('', 'Small', 'Medium', 'Large', '1', '2', '3', '32', '48', '64')]
     [string]$Size = '',
 
@@ -37,11 +40,17 @@ $allThemes = @(
     'Pure-Sparkle-Light',
     'Pure-Sparkle-Dark'
 )
-$schemeDisplayNames = @{
+$schemeDisplayNames30 = @{
     'Soft-Companion-Light' = 'Stardust Neko (Soft-Companion Light)'
     'Soft-Companion-Dark'  = 'Stardust Neko (Soft-Companion Dark)'
     'Pure-Sparkle-Light'   = 'Stardust Neko (Pure-Sparkle Light)'
     'Pure-Sparkle-Dark'    = 'Stardust Neko (Pure-Sparkle Dark)'
+}
+$schemeDisplayNames60 = @{
+    'Soft-Companion-Light' = 'Stardust Neko (Soft-Companion Light 60fps)'
+    'Soft-Companion-Dark'  = 'Stardust Neko (Soft-Companion Dark 60fps)'
+    'Pure-Sparkle-Light'   = 'Stardust Neko (Pure-Sparkle Light 60fps)'
+    'Pure-Sparkle-Dark'    = 'Stardust Neko (Pure-Sparkle Dark 60fps)'
 }
 $roles = @(
     'Arrow', 'Help', 'AppStarting', 'Wait', 'Crosshair', 'IBeam',
@@ -50,15 +59,33 @@ $roles = @(
 )
 $coreTracked = @('', 'Scheme Source') + $roles
 $tracked = @('', 'Scheme Source', 'CursorBaseSize') + $roles
-$relPathPattern = '^(Normal-Still\.cur|(Motions|Shapes)/[a-z0-9-]+\.(ani|cur))$'
+$relPathPattern = '^(Normal-Still\.cur|(Motions|Motions-60fps|Shapes)/[a-z0-9-]+\.(ani|cur))$'
 
 $localAppData = $env:LOCALAPPDATA
 if ([string]::IsNullOrWhiteSpace($localAppData)) {
     throw 'LOCALAPPDATA environment variable is not set.'
 }
 $installRoot = Join-Path $localAppData 'Stardust-Neko-Pointers'
-$assetsRoot = Join-Path $installRoot 'v2.0'
+$assetsRoot = Join-Path $installRoot 'v2.1'
 $snapshotPath = Join-Path $installRoot 'previous-pointers.clixml'
+
+function Get-SchemeDisplayName([string]$ThemeName, [int]$FpsValue) {
+    if ($FpsValue -eq 60) {
+        return [string]$schemeDisplayNames60[$ThemeName]
+    }
+    return [string]$schemeDisplayNames30[$ThemeName]
+}
+
+function Resolve-FpsValue([string]$FpsInput) {
+    if ([string]::IsNullOrWhiteSpace($FpsInput)) {
+        return 30
+    }
+    switch ($FpsInput.Trim()) {
+        '30' { return 30 }
+        '60' { return 60 }
+        default { throw "Invalid framerate option: '$FpsInput' (expected 30 or 60)" }
+    }
+}
 
 function Resolve-SizeSpec([string]$SizeInput) {
     if ([string]::IsNullOrWhiteSpace($SizeInput)) {
@@ -100,8 +127,8 @@ function Get-CurrentCursorBaseSize([string]$CursorRegPath) {
     }
 }
 
-function Read-SchemeManifest([string]$ThemeDir) {
-    $schemeFile = Join-Path $ThemeDir 'Scheme.json'
+function Read-SchemeManifest([string]$ThemeDir, [string]$FileName = 'Scheme.json') {
+    $schemeFile = Join-Path $ThemeDir $FileName
     if (-not (Test-Path -LiteralPath $schemeFile -PathType Leaf)) {
         return $null
     }
@@ -109,36 +136,50 @@ function Read-SchemeManifest([string]$ThemeDir) {
     return ($raw | ConvertFrom-Json)
 }
 
-function Test-ThemePackage([string]$ExpectedTheme, [string]$ThemeDir) {
-    $manifest = Read-SchemeManifest $ThemeDir
-    if (-not $manifest) {
-        throw "Missing Scheme.json in $ThemeDir"
+function Test-ManifestObject($Manifest, [string]$ExpectedTheme, [string]$ThemeDir, [string]$ManifestLabel) {
+    if (-not $Manifest) {
+        throw "Missing $ManifestLabel in $ThemeDir"
     }
-    $manifestTheme = [string]$manifest.Theme
+    $manifestTheme = [string]$Manifest.Theme
     if ($manifestTheme -cne $ExpectedTheme) {
-        throw "Theme mismatch in ${ThemeDir}: expected '$ExpectedTheme', found '$manifestTheme'."
+        throw "Theme mismatch in ${ThemeDir}\${ManifestLabel}: expected '$ExpectedTheme', found '$manifestTheme'."
     }
-    if (-not $manifest.Roles) {
-        throw "Missing Roles object in $ThemeDir\Scheme.json"
+    if (-not $Manifest.Roles) {
+        throw "Missing Roles object in $ThemeDir\$ManifestLabel"
     }
 
-    $provided = @($manifest.Roles.PSObject.Properties.Name)
+    $provided = @($Manifest.Roles.PSObject.Properties.Name)
     if ($provided.Count -ne $roles.Count -or (Compare-Object $roles $provided -CaseSensitive)) {
-        throw "Invalid role list in $ThemeDir\Scheme.json"
+        throw "Invalid role list in $ThemeDir\$ManifestLabel"
     }
 
     foreach ($role in $roles) {
-        $relPath = [string]$manifest.Roles.$role
+        $relPath = [string]$Manifest.Roles.$role
         if ($relPath -cnotmatch $relPathPattern) {
-            throw "Invalid cursor path for '$role' in ${ThemeDir}: $relPath"
+            throw "Invalid cursor path for '$role' in ${ThemeDir}\${ManifestLabel}: $relPath"
         }
         $diskPath = Join-Path $ThemeDir ($relPath -replace '/', '\')
         if (-not (Test-Path -LiteralPath $diskPath -PathType Leaf)) {
-            throw "Missing cursor file for '$role': $diskPath"
+            throw "Missing cursor file for '$role' ($ManifestLabel): $diskPath"
         }
     }
 
-    return $manifest
+    return $Manifest
+}
+
+function Test-ThemePackage([string]$ExpectedTheme, [string]$ThemeDir) {
+    $m30 = Read-SchemeManifest $ThemeDir 'Scheme.json'
+    [void](Test-ManifestObject -Manifest $m30 -ExpectedTheme $ExpectedTheme -ThemeDir $ThemeDir -ManifestLabel 'Scheme.json')
+
+    $m60 = Read-SchemeManifest $ThemeDir 'Scheme-60fps.json'
+    if ($m60) {
+        [void](Test-ManifestObject -Manifest $m60 -ExpectedTheme $ExpectedTheme -ThemeDir $ThemeDir -ManifestLabel 'Scheme-60fps.json')
+    }
+
+    return [pscustomobject]@{
+        Manifest30 = $m30
+        Manifest60 = $m60
+    }
 }
 
 function Resolve-ThemePackages([string]$BaseRoot, [string]$RequestedTheme) {
@@ -165,7 +206,7 @@ function Resolve-ThemePackages([string]$BaseRoot, [string]$RequestedTheme) {
             $selectedTheme = 'Soft-Companion-Light'
         }
     } elseif (Test-Path -LiteralPath $localSchemePath -PathType Leaf) {
-        $localManifest = Read-SchemeManifest $BaseRoot
+        $localManifest = Read-SchemeManifest $BaseRoot 'Scheme.json'
         $localThemeName = [string]$localManifest.Theme
         if ($localThemeName -notin $allThemes) {
             throw "Unknown theme '$localThemeName' in $localSchemePath"
@@ -180,7 +221,7 @@ function Resolve-ThemePackages([string]$BaseRoot, [string]$RequestedTheme) {
             foreach ($candidate in $allThemes) {
                 if (-not $discovered.Contains($candidate)) {
                     $siblingDir = Join-Path $parentDir $candidate
-                    $siblingManifest = Read-SchemeManifest $siblingDir
+                    $siblingManifest = Read-SchemeManifest $siblingDir 'Scheme.json'
                     if ($siblingManifest -and ([string]$siblingManifest.Theme -ceq $candidate)) {
                         $discovered[$candidate] = $siblingDir
                     }
@@ -200,7 +241,7 @@ function Resolve-ThemePackages([string]$BaseRoot, [string]$RequestedTheme) {
             foreach ($candidate in $allThemes) {
                 if (-not $discovered.Contains($candidate)) {
                     $candidateDir = Join-Path $probeRoot $candidate
-                    $candidateManifest = Read-SchemeManifest $candidateDir
+                    $candidateManifest = Read-SchemeManifest $candidateDir 'Scheme.json'
                     if ($candidateManifest -and ([string]$candidateManifest.Theme -ceq $candidate)) {
                         $discovered[$candidate] = $candidateDir
                     }
@@ -232,11 +273,13 @@ function Resolve-ThemePackages([string]$BaseRoot, [string]$RequestedTheme) {
     foreach ($tName in $allThemes) {
         if ($discovered.Contains($tName)) {
             $tDir = $discovered[$tName]
-            $manifest = Test-ThemePackage -ExpectedTheme $tName -ThemeDir $tDir
+            $manifests = Test-ThemePackage -ExpectedTheme $tName -ThemeDir $tDir
             $validated[$tName] = [pscustomobject]@{
-                Name     = $tName
-                Source   = $tDir
-                Manifest = $manifest
+                Name       = $tName
+                Source     = $tDir
+                Manifest30 = $manifests.Manifest30
+                Manifest60 = $manifests.Manifest60
+                Has60Fps   = ($null -ne $manifests.Manifest60)
             }
         }
     }
@@ -285,7 +328,6 @@ function Test-SnapshotEntries($Entries) {
         return $false
     }
 
-    $cursorNames = New-Object System.Collections.Generic.List[string]
     $cursorSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $accCount = 0
 
@@ -320,7 +362,6 @@ function Test-SnapshotEntries($Entries) {
             if (-not $cursorSeen.Add($entryName)) {
                 return $false
             }
-            $cursorNames.Add($entryName)
         } elseif ($scopeVal -ceq 'Accessibility') {
             if ($entryName -cne 'CursorSize' -or $accCount -ge 1) {
                 return $false
@@ -354,7 +395,6 @@ function Invoke-ApplyCursorSize([int]$BaseSize) {
         return
     }
     Ensure-NativeType
-    # 0x2029 updates Windows live cursor base size (0x03 = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE)
     if (-not [StardustNekoPointers.Native]::SystemParametersInfo(0x2029, 0, [IntPtr]$BaseSize, 0x03)) {
         throw "Windows could not apply live cursor size ${BaseSize}px via SystemParametersInfo(0x2029)."
     }
@@ -372,13 +412,13 @@ function Invoke-ReloadPointers {
 
 function Copy-ThemeAssets($Package, [string]$DestThemeDir) {
     [void][IO.Directory]::CreateDirectory($DestThemeDir)
-    foreach ($rootFile in @('Normal-Still.cur', 'Scheme.json')) {
+    foreach ($rootFile in @('Normal-Still.cur', 'Scheme.json', 'Scheme-60fps.json')) {
         $srcFile = Join-Path $Package.Source $rootFile
         if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
             Copy-Item -LiteralPath $srcFile -Destination $DestThemeDir -Force
         }
     }
-    foreach ($subDir in @('Motions', 'Shapes')) {
+    foreach ($subDir in @('Motions', 'Motions-60fps', 'Shapes')) {
         $srcSub = Join-Path $Package.Source $subDir
         if (Test-Path -LiteralPath $srcSub -PathType Container) {
             $dstSub = Join-Path $DestThemeDir $subDir
@@ -388,36 +428,60 @@ function Copy-ThemeAssets($Package, [string]$DestThemeDir) {
     }
 }
 
-function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedSize = '') {
+function Build-SchemeEntry([string]$ThemeName, [int]$FpsValue, $Manifest, [string]$DestThemeDir) {
+    $rolePaths = [ordered]@{}
+    foreach ($role in $roles) {
+        $relWin = ([string]$Manifest.Roles.$role) -replace '/', '\'
+        $targetPath = Join-Path $DestThemeDir $relWin
+        if ($targetPath.Contains(',')) {
+            throw "Windows cursor scheme path cannot contain a comma: $targetPath"
+        }
+        $rolePaths[$role] = $targetPath
+    }
+    return [pscustomobject]@{
+        Theme      = $ThemeName
+        Fps        = $FpsValue
+        SchemeName = Get-SchemeDisplayName -ThemeName $ThemeName -FpsValue $FpsValue
+        DestDir    = $DestThemeDir
+        RolePaths  = $rolePaths
+        SchemeList = ((@($rolePaths.Values)) -join ',')
+    }
+}
+
+function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedFps = '', [string]$RequestedSize = '') {
     $resolved = Resolve-ThemePackages -BaseRoot $RootDir -RequestedTheme $SelectedTheme
+    $fpsValue = Resolve-FpsValue $RequestedFps
     $sizeSpec = Resolve-SizeSpec $RequestedSize
     if ($assetsRoot.Contains(',')) {
         throw "Windows cursor scheme paths cannot contain a comma: $assetsRoot"
     }
 
+    $selectedPkg = $resolved.Packages[$resolved.SelectedTheme]
+    if ($fpsValue -eq 60 -and -not $selectedPkg.Has60Fps) {
+        throw "60 FPS edition (Scheme-60fps.json) is not available for theme '$($resolved.SelectedTheme)'."
+    }
+
     $schemeEntries = [ordered]@{}
+    $destDirs = @{}
     foreach ($tName in $resolved.Packages.Keys) {
         $pkg = $resolved.Packages[$tName]
         $destThemeDir = Join-Path $assetsRoot $tName
         if ($destThemeDir.Contains(',')) {
             throw "Windows cursor scheme paths cannot contain a comma: $destThemeDir"
         }
-        $rolePaths = [ordered]@{}
-        foreach ($role in $roles) {
-            $relWin = ([string]$pkg.Manifest.Roles.$role) -replace '/', '\'
-            $targetPath = Join-Path $destThemeDir $relWin
-            if ($targetPath.Contains(',')) {
-                throw "Windows cursor scheme path cannot contain a comma: $targetPath"
-            }
-            $rolePaths[$role] = $targetPath
-        }
-        $schemeEntries[$tName] = [pscustomobject]@{
-            SchemeName = [string]$schemeDisplayNames[$tName]
-            DestDir    = $destThemeDir
-            RolePaths  = $rolePaths
-            SchemeList = ((@($rolePaths.Values)) -join ',')
+        $destDirs[$tName] = $destThemeDir
+
+        $entry30 = Build-SchemeEntry -ThemeName $tName -FpsValue 30 -Manifest $pkg.Manifest30 -DestThemeDir $destThemeDir
+        $schemeEntries["${tName}@30"] = $entry30
+
+        if ($pkg.Has60Fps) {
+            $entry60 = Build-SchemeEntry -ThemeName $tName -FpsValue 60 -Manifest $pkg.Manifest60 -DestThemeDir $destThemeDir
+            $schemeEntries["${tName}@60"] = $entry60
         }
     }
+
+    $activeKey = "$($resolved.SelectedTheme)@$fpsValue"
+    $activeEntry = $schemeEntries[$activeKey]
 
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($RegistryPath, $true)
     if (-not $key) {
@@ -458,7 +522,7 @@ function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedSize = '
         }
 
         foreach ($tName in $resolved.Packages.Keys) {
-            Copy-ThemeAssets -Package $resolved.Packages[$tName] -DestThemeDir $schemeEntries[$tName].DestDir
+            Copy-ThemeAssets -Package $resolved.Packages[$tName] -DestThemeDir $destDirs[$tName]
         }
 
         $probeSchemes = $key.OpenSubKey('Schemes', $false)
@@ -470,12 +534,11 @@ function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedSize = '
         $schemeNamesToWrite = @($schemeEntries.Values | ForEach-Object { $_.SchemeName })
         $oldSchemes = @(Save-Values $schemes $schemeNamesToWrite 'Schemes')
 
-        foreach ($tName in $schemeEntries.Keys) {
-            $entry = $schemeEntries[$tName]
+        foreach ($entryKey in $schemeEntries.Keys) {
+            $entry = $schemeEntries[$entryKey]
             $schemes.SetValue($entry.SchemeName, $entry.SchemeList, [Microsoft.Win32.RegistryValueKind]::String)
         }
 
-        $activeEntry = $schemeEntries[$resolved.SelectedTheme]
         foreach ($role in $roles) {
             $key.SetValue($role, $activeEntry.RolePaths[$role], [Microsoft.Win32.RegistryValueKind]::String)
         }
@@ -497,6 +560,7 @@ function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedSize = '
         $appliedSizeText = if ($null -ne $sizeSpec) { $sizeSpec.Label } else { '保持原大小' }
         return [pscustomobject]@{
             ActiveScheme = $activeEntry.SchemeName
+            AppliedFps   = "${fpsValue} FPS"
             Registered   = $registeredText
             AppliedSize  = $appliedSizeText
         }
@@ -603,9 +667,34 @@ function Invoke-CursorRestore {
     }
 }
 
-function Read-MenuSizeChoice([string]$ThemeDisplayLabel) {
-    $curSize = Get-CurrentCursorBaseSize $RegistryPath
+function Read-MenuFpsChoice([string]$ThemeDisplayLabel) {
     Write-Host "  已选主题：$ThemeDisplayLabel" -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host '  请选择动画帧率版本：' -ForegroundColor White
+    Write-Host '  [1] 60 FPS 丝滑高刷版（推荐 · 原生 60Hz 动画更流畅，直接回车默认）' -ForegroundColor Green
+    Write-Host '  [2] 30 FPS 经典兼容版（保留原版节奏 · 占用更轻）' -ForegroundColor Cyan
+    Write-Host '  [0] 取消（不做任何修改）' -ForegroundColor DarkGray
+    Write-Host ''
+    $fpsChoice = (Read-Host '  请输入帧率编号 [1-2，0 取消，回车默认 1]').Trim()
+    Write-Host ''
+    switch ($fpsChoice) {
+        '1' { return [pscustomobject]@{ Cancelled = $false; FpsArg = '60' } }
+        ''  { return [pscustomobject]@{ Cancelled = $false; FpsArg = '60' } }
+        '2' { return [pscustomobject]@{ Cancelled = $false; FpsArg = '30' } }
+        '0' {
+            Write-Host '  已取消，未做任何修改。' -ForegroundColor Gray
+            return [pscustomobject]@{ Cancelled = $true; FpsArg = '' }
+        }
+        default {
+            Write-Host '  帧率编号无效，未做任何修改。请重新双击运行后输入 1-2 或 0。' -ForegroundColor Yellow
+            return [pscustomobject]@{ Cancelled = $true; FpsArg = '' }
+        }
+    }
+}
+
+function Read-MenuSizeChoice([string]$ThemeDisplayLabel, [string]$FpsLabel) {
+    $curSize = Get-CurrentCursorBaseSize $RegistryPath
+    Write-Host "  已选方案：$ThemeDisplayLabel · ${FpsLabel} FPS" -ForegroundColor Cyan
     Write-Host "  当前系统指针大小：${curSize}px" -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '  请选择指针大小：' -ForegroundColor White
@@ -645,10 +734,10 @@ if ($Action -eq 'Menu') {
     $isStandalone = Test-Path -LiteralPath $localSchemeFile -PathType Leaf
 
     Write-Host ''
-    Write-Host '  ================================================================' -ForegroundColor Magenta
-    Write-Host '   Stardust Neko v3（星尘猫灵 / 哈基米）高清 Windows 鼠标指针' -ForegroundColor Cyan
-    Write-Host '   免管理员一键安装与还原工具（浅色 / 深色 · 4 套主题 · 3 档大小）' -ForegroundColor White
-    Write-Host '  ================================================================' -ForegroundColor Magenta
+    Write-Host '  ===================================================================' -ForegroundColor Magenta
+    Write-Host '   Stardust Neko v2（星尘猫灵 / 哈基米）现代 Fluent 高清鼠标指针' -ForegroundColor Cyan
+    Write-Host '   免管理员一键安装与还原（4套主题 · 30/60 FPS 双帧率 · 3档大小）' -ForegroundColor White
+    Write-Host '  ===================================================================' -ForegroundColor Magenta
     Write-Host ''
     Write-Host '  说明：无需管理员权限；首次安装会自动备份你原来的鼠标指针与大小，' -ForegroundColor Gray
     Write-Host '        并将素材复制到当前用户目录后立即生效，随时可一键无损还原。' -ForegroundColor Gray
@@ -657,8 +746,9 @@ if ($Action -eq 'Menu') {
 
     try {
         if ($isStandalone) {
-            $manifest = Read-SchemeManifest $RootDir
+            $manifest = Read-SchemeManifest $RootDir 'Scheme.json'
             $themeLabel = if ($manifest -and $manifest.Theme) { [string]$manifest.Theme } else { '当前主题' }
+            $has60Local = Test-Path -LiteralPath (Join-Path $RootDir 'Scheme-60fps.json') -PathType Leaf
             Write-Host "  [1] 应用当前这套指针（$themeLabel）" -ForegroundColor Green
             Write-Host '  [2] 一键还原安装前的系统鼠标指针（含原指针大小）' -ForegroundColor Yellow
             Write-Host '  [3] 退出（不做任何修改）' -ForegroundColor Gray
@@ -667,13 +757,20 @@ if ($Action -eq 'Menu') {
             Write-Host ''
             switch ($choice) {
                 '1' {
-                    $sizePick = Read-MenuSizeChoice -ThemeDisplayLabel $themeLabel
-                    if (-not $sizePick.Cancelled) {
-                        $result = Invoke-CursorInstall -SelectedTheme '' -RequestedSize $sizePick.SizeArg
-                        Write-Host "  已成功应用：$($result.ActiveScheme)" -ForegroundColor Green
-                        Write-Host "  指针大小：$($result.AppliedSize)" -ForegroundColor Cyan
-                        Write-Host "  已注册方案：$($result.Registered)" -ForegroundColor Gray
-                        Write-Host '  提示：以后想换回原指针和原大小，再次双击 Install.cmd 选择 [2] 即可还原。' -ForegroundColor Gray
+                    $fpsPick = if ($has60Local) {
+                        Read-MenuFpsChoice -ThemeDisplayLabel $themeLabel
+                    } else {
+                        [pscustomobject]@{ Cancelled = $false; FpsArg = '30' }
+                    }
+                    if (-not $fpsPick.Cancelled) {
+                        $sizePick = Read-MenuSizeChoice -ThemeDisplayLabel $themeLabel -FpsLabel $fpsPick.FpsArg
+                        if (-not $sizePick.Cancelled) {
+                            $result = Invoke-CursorInstall -SelectedTheme '' -RequestedFps $fpsPick.FpsArg -RequestedSize $sizePick.SizeArg
+                            Write-Host "  已成功应用：$($result.ActiveScheme)" -ForegroundColor Green
+                            Write-Host "  动画帧率：$($result.AppliedFps)  |  指针大小：$($result.AppliedSize)" -ForegroundColor Cyan
+                            Write-Host "  已注册方案：$($result.Registered)" -ForegroundColor Gray
+                            Write-Host '  提示：以后想换回原指针和原大小，再次双击 Install.cmd 选择 [2] 即可还原。' -ForegroundColor Gray
+                        }
                     }
                 }
                 '2' {
@@ -691,10 +788,10 @@ if ($Action -eq 'Menu') {
                 }
             }
         } else {
-            Write-Host '  [1] 安装 Soft-Companion 浅色版（瓷白圆润指针 + 小Gem头像动态伴侣）' -ForegroundColor Green
-            Write-Host '  [2] 安装 Soft-Companion 深色版（深空紫黑指针 + 小Gem头像动态伴侣）' -ForegroundColor DarkCyan
-            Write-Host '  [3] 安装 Pure-Sparkle 浅色版  （瓷白圆润指针 + 弧边 Gemini 四芒星）' -ForegroundColor Cyan
-            Write-Host '  [4] 安装 Pure-Sparkle 深色版  （深空紫黑指针 + 弧边 Gemini 四芒星）' -ForegroundColor Magenta
+            Write-Host '  [1] 安装 Soft-Companion 浅色版（Fluent 瓷白指针 + 无白边小Gem动态伴侣）' -ForegroundColor Green
+            Write-Host '  [2] 安装 Soft-Companion 深色版（Fluent 深空紫黑 + 无白边小Gem动态伴侣）' -ForegroundColor DarkCyan
+            Write-Host '  [3] 安装 Pure-Sparkle 浅色版  （Fluent 瓷白指针 + 弧边 Gemini 四芒星）' -ForegroundColor Cyan
+            Write-Host '  [4] 安装 Pure-Sparkle 深色版  （Fluent 深空紫黑 + 弧边 Gemini 四芒星）' -ForegroundColor Magenta
             Write-Host '  [5] 一键还原安装前的系统鼠标指针（含原指针大小）' -ForegroundColor Yellow
             Write-Host '  [6] 退出（不做任何修改）' -ForegroundColor Gray
             Write-Host ''
@@ -708,13 +805,22 @@ if ($Action -eq 'Menu') {
             }
             if ($pickMap.ContainsKey($choice)) {
                 $targetTheme = $pickMap[$choice]
-                $sizePick = Read-MenuSizeChoice -ThemeDisplayLabel $schemeDisplayNames[$targetTheme]
-                if (-not $sizePick.Cancelled) {
-                    $result = Invoke-CursorInstall -SelectedTheme $targetTheme -RequestedSize $sizePick.SizeArg
-                    Write-Host "  已成功应用：$($result.ActiveScheme)" -ForegroundColor Green
-                    Write-Host "  指针大小：$($result.AppliedSize)" -ForegroundColor Cyan
-                    Write-Host "  已同时注册全部方案：$($result.Registered)" -ForegroundColor Gray
-                    Write-Host '  提示：可在「鼠标属性 → 指针」里随时切换这 4 套方案，或重新运行选 [5] 无损还原。' -ForegroundColor Gray
+                $targetDir = Join-Path (Join-Path $RootDir 'themes') $targetTheme
+                $has60Target = Test-Path -LiteralPath (Join-Path $targetDir 'Scheme-60fps.json') -PathType Leaf
+                $fpsPick = if ($has60Target) {
+                    Read-MenuFpsChoice -ThemeDisplayLabel $schemeDisplayNames30[$targetTheme]
+                } else {
+                    [pscustomobject]@{ Cancelled = $false; FpsArg = '30' }
+                }
+                if (-not $fpsPick.Cancelled) {
+                    $sizePick = Read-MenuSizeChoice -ThemeDisplayLabel $schemeDisplayNames30[$targetTheme] -FpsLabel $fpsPick.FpsArg
+                    if (-not $sizePick.Cancelled) {
+                        $result = Invoke-CursorInstall -SelectedTheme $targetTheme -RequestedFps $fpsPick.FpsArg -RequestedSize $sizePick.SizeArg
+                        Write-Host "  已成功应用：$($result.ActiveScheme)" -ForegroundColor Green
+                        Write-Host "  动画帧率：$($result.AppliedFps)  |  指针大小：$($result.AppliedSize)" -ForegroundColor Cyan
+                        Write-Host "  已同时注册全部方案：$($result.Registered)" -ForegroundColor Gray
+                        Write-Host '  提示：可在「鼠标属性 → 指针」里随时切换 30fps/60fps 方案，或重新运行选 [5] 无损还原。' -ForegroundColor Gray
+                    }
                 }
             } elseif ($choice -eq '5') {
                 if (Invoke-CursorRestore) {
@@ -740,7 +846,8 @@ if ($Action -eq 'Menu') {
 if ($Action -eq 'Validate') {
     $resolved = Resolve-ThemePackages -BaseRoot $RootDir -RequestedTheme $Theme
     $names = @($resolved.Packages.Keys) -join ', '
-    Write-Host "Validated $($resolved.Packages.Count) theme(s) ($names); default selection: $($resolved.SelectedTheme)."
+    $has60Count = @($resolved.Packages.Values | Where-Object { $_.Has60Fps }).Count
+    Write-Host "Validated $($resolved.Packages.Count) theme(s) ($names); 60fps ready: $has60Count; default selection: $($resolved.SelectedTheme)."
     return
 }
 
@@ -754,7 +861,7 @@ if ($Action -eq 'Restore') {
 }
 
 # Install action
-$result = Invoke-CursorInstall -SelectedTheme $Theme -RequestedSize $Size
+$result = Invoke-CursorInstall -SelectedTheme $Theme -RequestedFps $Fps -RequestedSize $Size
 $sizeNote = if (-not [string]::IsNullOrWhiteSpace($Size)) { " Size: $($result.AppliedSize)." } else { '' }
-Write-Host "Applied $($result.ActiveScheme).$sizeNote Registered scheme(s): $($result.Registered)."
+Write-Host "Applied $($result.ActiveScheme) ($($result.AppliedFps)).$sizeNote Registered scheme(s): $($result.Registered)."
 Write-Host 'Run Install.cmd (Restore) or Install-Cursors.ps1 -Action Restore to revert to your previous pointers.'

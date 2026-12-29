@@ -134,7 +134,7 @@ HALO_SPEC = HaloSpec()
 
 @dataclass(frozen=True, slots=True)
 class SurfacePalette:
-    """Theme surface color tokens for Light (porcelain) and Dark (obsidian) v3 cursor editions."""
+    """Theme surface color tokens for Light (porcelain) and Dark (obsidian) Fluent v4 cursor editions."""
 
     name: str
     fill_start: str
@@ -142,6 +142,11 @@ class SurfacePalette:
     rim: str
     halo: str
     halo_alpha: float
+    line_fill_start: str
+    line_fill_end: str
+    line_rim: str
+    shadow_color: str
+    shadow_alpha: float
     sparkle_c0: str
     sparkle_c1: str
     sparkle_c2: str
@@ -156,6 +161,7 @@ class SurfacePalette:
     pin_core_star: str
     avatar_halo: str
     avatar_halo_alpha: float
+    avatar_shadow_alpha: float = 0.22
     avatar_outer_rim: str | None = None
     avatar_outer_rim_alpha: float = 0.0
 
@@ -164,50 +170,62 @@ SURFACE_PALETTES: dict[str, SurfacePalette] = {
     "light": SurfacePalette(
         name="light",
         fill_start="#FFFFFF",
-        fill_end="#F3EEFF",
-        rim="#2B1D48",
+        fill_end="#F2ECFF",
+        rim="#221738",
         halo="#FAF8FF",
-        halo_alpha=0.90,
-        sparkle_c0="#3E9BFF",
-        sparkle_c1="#7B64FF",
-        sparkle_c2="#EA75E0",
-        gold_c0="#FFE680",
-        gold_c1="#FFA928",
-        no_c0="#FF5C7A",
-        no_c1="#9B51E0",
+        halo_alpha=0.0,
+        line_fill_start="#2A1E46",
+        line_fill_end="#1B1230",
+        line_rim="#FFFFFF",
+        shadow_color="#130B24",
+        shadow_alpha=0.22,
+        sparkle_c0="#5EC4FF",
+        sparkle_c1="#9B82FF",
+        sparkle_c2="#FF94EA",
+        gold_c0="#FFF088",
+        gold_c1="#FFC042",
+        no_c0="#FFA2B4",
+        no_c1="#F874B8",
         accent_band="#7E57D6",
-        crease="#2B1D48",
-        crease_alpha=0.32,
-        pin_core_bg="#2B1D48",
-        pin_core_star="#5FE4FF",
+        crease="#221738",
+        crease_alpha=0.20,
+        pin_core_bg="#7E57D6",
+        pin_core_star="#FFFFFF",
         avatar_halo="#FAF8FF",
-        avatar_halo_alpha=0.90,
+        avatar_halo_alpha=0.0,
+        avatar_shadow_alpha=0.22,
         avatar_outer_rim=None,
         avatar_outer_rim_alpha=0.0,
     ),
     "dark": SurfacePalette(
         name="dark",
-        fill_start="#2A2044",
-        fill_end="#171128",
-        rim="#F6F2FF",
+        fill_start="#261D3E",
+        fill_end="#140E24",
+        rim="#F8F5FF",
         halo="#160F26",
-        halo_alpha=0.88,
-        sparkle_c0="#52AEFF",
-        sparkle_c1="#9074FF",
-        sparkle_c2="#F286EA",
-        gold_c0="#FFE885",
-        gold_c1="#FFB030",
-        no_c0="#FF6B88",
-        no_c1="#C084FC",
+        halo_alpha=0.0,
+        line_fill_start="#241B3B",
+        line_fill_end="#150F26",
+        line_rim="#F8F5FF",
+        shadow_color="#090512",
+        shadow_alpha=0.28,
+        sparkle_c0="#2A6EF0",
+        sparkle_c1="#6A3CE6",
+        sparkle_c2="#CC389A",
+        gold_c0="#FFE678",
+        gold_c1="#FFAA28",
+        no_c0="#E6486E",
+        no_c1="#8840D6",
         accent_band="#A78BFA",
-        crease="#F6F2FF",
-        crease_alpha=0.40,
-        pin_core_bg="#F6F2FF",
-        pin_core_star="#7B64FF",
+        crease="#F8F5FF",
+        crease_alpha=0.24,
+        pin_core_bg="#A78BFA",
+        pin_core_star="#160F26",
         avatar_halo="#F4EEFF",
-        avatar_halo_alpha=0.94,
-        avatar_outer_rim="#160F26",
-        avatar_outer_rim_alpha=0.82,
+        avatar_halo_alpha=0.0,
+        avatar_shadow_alpha=0.28,
+        avatar_outer_rim=None,
+        avatar_outer_rim_alpha=0.0,
     ),
 }
 

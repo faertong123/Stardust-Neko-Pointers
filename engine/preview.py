@@ -105,7 +105,7 @@ def generate_preview_banner(theme_dir: Path, scheme: dict) -> Path:
     f_label = _load_font(16, bold=True)
     f_role = _load_font(13, bold=False)
 
-    draw.text((56, 38), f"Stardust Neko v3 / {theme_name}", fill=ink_main, font=f_title)
+    draw.text((56, 38), f"Stardust Neko v2 / {theme_name}", fill=ink_main, font=f_title)
     desc_cn = "圆润小Gem头像伴侣版 · 6动态 + 11静态" if family == "Soft-Companion" else "纯净弧边 Gemini 四芒星版 · 4动态 + 13静态"
     mode_cn = "深空紫黑主题" if surface == "dark" else "瓷白浅色主题"
     draw.text((58, 96), f"{mode_cn}  ·  {desc_cn}  ·  17个 Windows 高清角色", fill=ink_muted, font=f_sub)
@@ -134,7 +134,7 @@ def generate_preview_banner(theme_dir: Path, scheme: dict) -> Path:
             draw.text((cx, cy + 78), role, fill=txt_main, font=f_label, anchor="mm")
             draw.text((cx, cy + 100), ROLE_LABELS[role], fill=txt_sub, font=f_role, anchor="mm")
 
-    draw.text((58, h - 54), "多分辨率 32/48/64/96/128 px  ·  30 FPS RIFF seq+rate 帧复用  ·  WCAG >= 4.5 & APCA >= 60", fill=ink_muted, font=f_sub)
+    draw.text((58, h - 54), "多分辨率 32/48/64/96/128 px  ·  30 FPS & 60 FPS 双帧率 RIFF seq+rate  ·  WCAG >= 4.5 & APCA >= 60", fill=ink_muted, font=f_sub)
     out_path = theme_dir / "Preview.png"
     img.convert("RGB").save(out_path, format="PNG", optimize=True)
     return out_path
@@ -160,7 +160,7 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict) -> Path:
 
     n_ani = sum(1 for v in roles_map.values() if v.endswith(".ani"))
     n_cur = len(roles_map) - n_ani
-    draw.text((48, 30), f"Stardust Neko v3 / {theme_name}", fill=ink_main, font=f_title)
+    draw.text((48, 30), f"Stardust Neko v2 / {theme_name}", fill=ink_main, font=f_title)
     draw.text((50, 84), f"17个标准 Windows 角色  ·  左 #FFFFFF / 右 #111111  ·  64px  ·  {n_ani} 动态 (.ani) + {n_cur} 静态 (.cur)", fill=ink_muted, font=f_sub)
 
     cols, gap_x, gap_y, margin_x, start_y = 6, 18, 18, 48, 134
@@ -200,20 +200,21 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict) -> Path:
     y0 = start_y + row * (card_h + gap_y)
     x1, y1 = x0 + card_w, y0 + card_h
     draw.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=16, fill=(43, 29, 72, 255), outline=(126, 87, 214, 255), width=2)
-    draw.text((x0 + 18, y0 + 22), "SPEC SUMMARY", fill=(95, 228, 255), font=f_tag)
+    draw.text((x0 + 18, y0 + 20), "SPEC SUMMARY", fill=(95, 228, 255), font=f_tag)
     lines = (
-        f"Style: {family}",
+        f"Theme: {family}",
         f"Surface: {surface.title()}",
         f"Roles: {n_ani} ANI / {n_cur} CUR",
         "CUR: 32,48,64,96,128 px",
         "ANI: 32,48,64,96 px",
-        "Motion: 30 FPS seq+rate",
+        "Motion: 30 & 60 FPS",
+        "Finish: Fluent + Shadow",
         "Contrast: WCAG & APCA",
     )
-    ly = y0 + 52
+    ly = y0 + 46
     for line in lines:
         draw.text((x0 + 18, ly), line, fill=(244, 240, 255), font=f_desc)
-        ly += 23
+        ly += 21
 
     out_path = theme_dir / "Windows-Roles.png"
     img.convert("RGB").save(out_path, format="PNG", optimize=True)
@@ -377,7 +378,7 @@ def generate_loading_roles_gif(theme_dir: Path, scheme: dict) -> Path:
     td = ImageDraw.Draw(template)
     f_lbl = _load_font(15, bold=True)
     f_sub = _load_font(13, bold=False)
-    td.text((24, 16), f"{theme_name} · AppStarting & Wait (30 FPS)", fill=ink_main, font=f_lbl)
+    td.text((24, 16), f"{theme_name} · AppStarting & Wait (30 / 60 FPS)", fill=ink_main, font=f_lbl)
     td.rounded_rectangle([24, 48, 332, 316], radius=18, fill=(*hex_to_rgb(BG_LIGHT), 255), outline=border_col, width=1)
     td.rounded_rectangle([348, 48, 656, 316], radius=18, fill=(*hex_to_rgb(BG_DARK), 255), outline=(44, 36, 62), width=1)
     td.text((100, 278), "AppStarting", fill=(96, 80, 128), font=f_sub, anchor="mm")
@@ -385,34 +386,35 @@ def generate_loading_roles_gif(theme_dir: Path, scheme: dict) -> Path:
     td.text((424, 278), "AppStarting", fill=(176, 165, 204), font=f_sub, anchor="mm")
     td.text((578, 278), "Wait", fill=(176, 165, 204), font=f_sub, anchor="mm")
 
-    n_app, n_wait = len(app_ani.seq), len(wait_ani.seq)
-    n_steps = max(n_app, n_wait)
+    n_steps = 40
+    frame_ms = 25
     gif_frames: list[Image.Image] = []
-    durations: list[int] = []
+    durations: list[int] = [frame_ms] * n_steps
     for i in range(n_steps):
-        app_idx = app_ani.seq[int(round(i * n_app / n_steps)) % n_app]
-        wait_idx = wait_ani.seq[int(round(i * n_wait / n_steps)) % n_wait]
-        app_rgba = _pick_size_rgba(app_ani.frames[app_idx], 96)
-        wait_rgba = _pick_size_rgba(wait_ani.frames[wait_idx], 96)
+        t_ms = float(i * frame_ms)
+        app_rgba = _sample_ani_frame_at_ms(app_ani, t_ms)
+        wait_rgba = _sample_ani_frame_at_ms(wait_ani, t_ms)
         canvas_img = template.copy()
         _paste_rgba(canvas_img, app_rgba, 100, 164, size=96)
         _paste_rgba(canvas_img, wait_rgba, 254, 164, size=96)
         _paste_rgba(canvas_img, app_rgba, 424, 164, size=96)
         _paste_rgba(canvas_img, wait_rgba, 578, 164, size=96)
         gif_frames.append(canvas_img)
-        durations.append(33)
 
     return _save_gif(gif_frames, durations, theme_dir / "Loading-Roles.gif")
 
 
 def generate_theme_previews(theme_dir: str | Path) -> list[Path]:
     tdir = Path(theme_dir)
-    scheme = json.loads((tdir / "Scheme.json").read_text(encoding="utf-8"))
+    scheme_60 = tdir / "Scheme-60fps.json"
+    scheme_30 = tdir / "Scheme.json"
+    scheme = json.loads(scheme_30.read_text(encoding="utf-8"))
+    gif_scheme = json.loads(scheme_60.read_text(encoding="utf-8")) if scheme_60.is_file() else scheme
     created: list[Path] = [
         generate_preview_banner(tdir, scheme),
         generate_windows_roles_sheet(tdir, scheme),
-        generate_animated_roles_gif(tdir, scheme),
-        generate_loading_roles_gif(tdir, scheme),
+        generate_animated_roles_gif(tdir, gif_scheme),
+        generate_loading_roles_gif(tdir, gif_scheme),
     ]
     normal_gif = generate_normal_loop_gif(tdir, scheme)
     if normal_gif is not None:

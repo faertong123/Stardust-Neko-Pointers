@@ -318,34 +318,42 @@ def ensure_avatar_assets() -> dict[str, Image.Image]:
     return _AVATAR_CACHE
 
 
-def _add_alpha_halo(img_rgba: Image.Image, halo_px: float, halo_hex: str, halo_alpha: float) -> Image.Image:
-    """Wrap an RGBA sprite in a smooth anti-aliased outer halo derived from its alpha channel."""
-    pad = max(2, int(math.ceil(halo_px * 2.4)))
+def _add_soft_shadow(
+    img_rgba: Image.Image,
+    *,
+    dx_px: float,
+    dy_px: float,
+    blur_px: float,
+    shadow_hex: str = "#130B24",
+    shadow_alpha: float = 0.22,
+) -> Image.Image:
+    """Add a subtle Fluent elevation drop shadow without any opaque white sticker outline."""
+    if shadow_alpha <= 0.0:
+        return img_rgba
+
+    pad = max(2, int(math.ceil(blur_px * 2.6 + max(abs(dx_px), abs(dy_px)))))
     full_w = img_rgba.width + pad * 2
     full_h = img_rgba.height + pad * 2
-    padded = Image.new("RGBA", (full_w, full_h), (0, 0, 0, 0))
-    padded.paste(img_rgba, (pad, pad))
 
-    blur_r = max(0.55, halo_px * 0.72)
-    ba = np.asarray(padded.split()[3].filter(ImageFilter.GaussianBlur(radius=blur_r)), dtype=np.float32) / 255.0
-    t = np.clip((ba - 0.14) / 0.28, 0.0, 1.0)
-    ha = (t * t * (3.0 - 2.0 * t)) * float(halo_alpha)
+    # Build shifted alpha mask inside symmetric padding so the sprite's visual center stays exact
+    alpha_canvas = Image.new("L", (full_w, full_h), 0)
+    ox = pad + int(round(dx_px))
+    oy = pad + int(round(dy_px))
+    alpha_canvas.paste(img_rgba.split()[3], (ox, oy))
 
-    hr, hg, hb = hex_to_rgb(halo_hex)
-    halo_np = np.zeros((full_h, full_w, 4), dtype=np.float32)
-    halo_np[..., 0] = hr / 255.0
-    halo_np[..., 1] = hg / 255.0
-    halo_np[..., 2] = hb / 255.0
-    halo_np[..., 3] = ha
+    blurred = alpha_canvas.filter(ImageFilter.GaussianBlur(radius=max(0.5, float(blur_px))))
+    sa = (np.asarray(blurred, dtype=np.float32) / 255.0) * float(shadow_alpha)
 
-    fg_np = np.asarray(padded, dtype=np.float32) / 255.0
-    fa = fg_np[..., 3:4]
-    h_a = halo_np[..., 3:4]
-    out_a = fa + h_a * (1.0 - fa)
-    out_rgb_pre = fg_np[..., :3] * fa + halo_np[..., :3] * h_a * (1.0 - fa)
-    out_rgb = np.where(out_a > 1e-5, out_rgb_pre / np.maximum(out_a, 1e-5), 0.0)
-    out_u8 = np.clip(np.round(np.dstack([out_rgb, out_a]) * 255.0), 0, 255).astype(np.uint8)
-    return Image.fromarray(out_u8, mode="RGBA")
+    sr, sg, sb = hex_to_rgb(shadow_hex)
+    shadow_np = np.zeros((full_h, full_w, 4), dtype=np.uint8)
+    shadow_np[..., 0] = sr
+    shadow_np[..., 1] = sg
+    shadow_np[..., 2] = sb
+    shadow_np[..., 3] = np.clip(np.round(sa * 255.0), 0, 255).astype(np.uint8)
+
+    out_img = Image.fromarray(shadow_np, mode="RGBA")
+    out_img.alpha_composite(img_rgba, (pad, pad))
+    return out_img
 
 
 def _get_prepared_sprite(expression: str, target_px: int, surface: str) -> Image.Image:
@@ -358,18 +366,20 @@ def _get_prepared_sprite(expression: str, target_px: int, surface: str) -> Image
     base = avatars.get(expression, avatars["normal"])
     sp = get_surface_palette(surface)
 
-    # Render at 2x oversampling so rotation/scale animation stays butter-smooth
+    # Render at 2x oversampling so rotation/scale animation stays butter-smooth;
+    # keep the illustration's clean original dark-plum lineart with ZERO white sticker border.
     work_px = max(16, int(target_px) * 2)
     resized = base.resize((work_px, work_px), Image.Resampling.LANCZOS)
     sc = float(target_px) / (32.0 * 0.56)
 
-    if sp.avatar_outer_rim is not None and sp.avatar_outer_rim_alpha > 0.0:
-        # Dark theme: luminous pearl halo + subtle outer dark twilight rim (crisp on BOTH dark & white!)
-        sprite = _add_alpha_halo(resized, halo_px=max(1.4, 1.45 * sc), halo_hex=sp.avatar_halo, halo_alpha=sp.avatar_halo_alpha)
-        sprite = _add_alpha_halo(sprite, halo_px=max(1.1, 1.15 * sc), halo_hex=sp.avatar_outer_rim, halo_alpha=sp.avatar_outer_rim_alpha)
-    else:
-        # Light theme: clean soft pearl halo (invisible on white, separates effortlessly on dark!)
-        sprite = _add_alpha_halo(resized, halo_px=max(1.3, 1.35 * sc), halo_hex=sp.avatar_halo, halo_alpha=sp.avatar_halo_alpha)
+    sprite = _add_soft_shadow(
+        resized,
+        dx_px=max(0.7, 0.75 * sc),
+        dy_px=max(1.1, 1.25 * sc),
+        blur_px=max(1.2, 1.55 * sc),
+        shadow_hex=sp.shadow_color,
+        shadow_alpha=sp.avatar_shadow_alpha,
+    )
 
     _SPRITE_CACHE[key] = sprite
     return sprite

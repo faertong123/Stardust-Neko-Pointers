@@ -1,5 +1,6 @@
 {
   "Theme": "Pure-Sparkle-Light",
+  "Fps": 30,
   "Roles": {
     "Arrow": "Motions/normal-cycle.ani",
     "Help": "Shapes/help.cur",

@@ -1,5 +1,6 @@
 {
   "Theme": "Soft-Companion-Light",
+  "Fps": 30,
   "Roles": {
     "Arrow": "Motions/normal-cycle.ani",
     "Help": "Motions/role-help.ani",

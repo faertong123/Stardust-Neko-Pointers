@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stardust-neko-pointers"
-version = "1.0.0"
-description = "Procedural SDF vector and animation engine generating four 17-role Windows HD cursor themes (Soft-Companion & Pure-Sparkle, Light & Dark)."
+version = "2.0.0"
+description = "Procedural SDF vector and animation engine generating four 17-role Windows 11 Fluent HD cursor themes in 30 & 60 FPS (Soft-Companion & Pure-Sparkle, Light & Dark)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"

@@ -42,6 +42,13 @@ SCHEME_NAMES = {
     "Pure-Sparkle-Light": "Stardust Neko (Pure-Sparkle Light)",
     "Pure-Sparkle-Dark": "Stardust Neko (Pure-Sparkle Dark)",
 }
+SCHEME_NAMES_60FPS = {
+    "Soft-Companion-Light": "Stardust Neko (Soft-Companion Light 60fps)",
+    "Soft-Companion-Dark": "Stardust Neko (Soft-Companion Dark 60fps)",
+    "Pure-Sparkle-Light": "Stardust Neko (Pure-Sparkle Light 60fps)",
+    "Pure-Sparkle-Dark": "Stardust Neko (Pure-Sparkle Dark 60fps)",
+}
+ALL_SCHEME_DISPLAY_NAMES = list(SCHEME_NAMES.values()) + list(SCHEME_NAMES_60FPS.values())
 
 
 def _run_ps1(
@@ -90,9 +97,9 @@ def _snapshot_hkcu_values(subkey_path: str, names: list[str]) -> dict[str, tuple
 def _snapshot_schemes(subkey_path: str) -> dict[str, tuple[bool, int | None, object]]:
     schemes_path = f"{subkey_path}\\Schemes"
     try:
-        return _snapshot_hkcu_values(schemes_path, list(SCHEME_NAMES.values()))
+        return _snapshot_hkcu_values(schemes_path, ALL_SCHEME_DISPLAY_NAMES)
     except FileNotFoundError:
-        return {name: (False, None, None) for name in SCHEME_NAMES.values()}
+        return {name: (False, None, None) for name in ALL_SCHEME_DISPLAY_NAMES}
 
 
 def _restore_hkcu_values(
@@ -378,7 +385,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 env_ovr = {"LOCALAPPDATA": tmp_local}
                 snap_file = Path(tmp_local) / "Stardust-Neko-Pointers" / "previous-pointers.clixml"
 
-                # 1. Cancel in Level-2 size menu ("1\n0\n\n") must leave registry & snapshot untouched
+                # 1. Cancel in Level-2 framerate menu ("1\n0\n\n") must leave registry & snapshot untouched
                 cancel_res = _run_ps1(
                     ROOT_PS1,
                     [
@@ -391,14 +398,14 @@ class TestInstallerAndHygiene(unittest.TestCase):
                     stdin_text="1\n0\n\n",
                 )
                 self.assertEqual(cancel_res.returncode, 0, f"Menu cancel failed:\n{cancel_res.stdout}\n{cancel_res.stderr}")
-                self.assertFalse(snap_file.exists(), "Cancel in size menu should not create snapshot")
+                self.assertFalse(snap_file.exists(), "Cancel in fps menu should not create snapshot")
                 after_cancel = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
                 self.assertEqual(after_cancel[""][2], "Menu Original Scheme")
                 self.assertEqual(after_cancel["CursorBaseSize"][2], 32)
                 after_cancel_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
                 self.assertEqual(after_cancel_acc["CursorSize"][2], 1)
 
-                # 2. Choose theme [1] Soft-Companion-Light -> size [2] 48px Medium ("1\n2\n\n")
+                # 2. Choose theme [1] Soft-Companion-Light -> fps [1] 60 FPS -> size [2] 48px Medium ("1\n1\n2\n\n")
                 apply_res = _run_ps1(
                     ROOT_PS1,
                     [
@@ -408,12 +415,13 @@ class TestInstallerAndHygiene(unittest.TestCase):
                         "-SkipReload",
                     ],
                     env_ovr,
-                    stdin_text="1\n2\n\n",
+                    stdin_text="1\n1\n2\n\n",
                 )
                 self.assertEqual(apply_res.returncode, 0, f"Menu install failed:\n{apply_res.stdout}\n{apply_res.stderr}")
                 self.assertTrue(snap_file.is_file(), "Snapshot missing after menu install")
                 after_apply = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
-                self.assertEqual(after_apply[""][2], SCHEME_NAMES["Soft-Companion-Light"])
+                self.assertEqual(after_apply[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
+                self.assertIn("Motions-60fps", str(after_apply["Arrow"][2]))
                 self.assertEqual(after_apply["CursorBaseSize"][2], 48)
                 after_apply_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
                 self.assertEqual(after_apply_acc["CursorSize"][2], 2)
@@ -457,22 +465,22 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 install_base = Path(tmp_local) / "Stardust-Neko-Pointers"
                 snap_file = install_base / "previous-pointers.clixml"
 
-                # 1. Install Soft-Companion-Light with Medium (48px)
+                # 1. Install Soft-Companion-Light 60 FPS with Medium (48px)
                 res1 = _run_ps1(
                     ROOT_PS1,
-                    ["-Action", "Install", "-Theme", "Soft-Companion-Light", "-Size", "Medium"],
+                    ["-Action", "Install", "-Theme", "Soft-Companion-Light", "-Fps", "60", "-Size", "Medium"],
                     env_ovr,
                 )
                 self.assertEqual(
                     res1.returncode,
                     0,
-                    f"Live Install Soft-Companion-Light failed:\nSTDOUT:\n{res1.stdout}\nSTDERR:\n{res1.stderr}",
+                    f"Live Install Soft-Companion-Light 60fps failed:\nSTDOUT:\n{res1.stdout}\nSTDERR:\n{res1.stderr}",
                 )
                 self.assertTrue(snap_file.is_file(), "previous-pointers.clixml not created")
                 snap_bytes_initial = snap_file.read_bytes()
 
                 schemes_after = _snapshot_schemes(live_subkey)
-                for theme_key, scheme_name in SCHEME_NAMES.items():
+                for scheme_name in ALL_SCHEME_DISPLAY_NAMES:
                     self.assertTrue(
                         schemes_after[scheme_name][0],
                         f"Scheme {scheme_name} not registered in HKCU\\Control Panel\\Cursors\\Schemes",
@@ -486,7 +494,8 @@ class TestInstallerAndHygiene(unittest.TestCase):
                         )
 
                 active1 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
-                self.assertEqual(active1[""][2], SCHEME_NAMES["Soft-Companion-Light"])
+                self.assertEqual(active1[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
+                self.assertIn("Motions-60fps", str(active1["Arrow"][2]))
                 self.assertEqual(active1["Scheme Source"][2], 1)
                 self.assertEqual(active1["CursorBaseSize"][2], 48)
                 acc1 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
@@ -497,16 +506,16 @@ class TestInstallerAndHygiene(unittest.TestCase):
                     self.assertTrue(p.is_file(), f"Active {role} pointer missing: {p}")
                     self.assertIn("Soft-Companion-Light", str(p))
 
-                # 2. Switch to Pure-Sparkle-Dark with Large (64px); pre-install snapshot must NOT be overwritten
+                # 2. Switch to Pure-Sparkle-Dark 30 FPS with Large (64px); pre-install snapshot must NOT be overwritten
                 res2 = _run_ps1(
                     ROOT_PS1,
-                    ["-Action", "Install", "-Theme", "Pure-Sparkle-Dark", "-Size", "Large"],
+                    ["-Action", "Install", "-Theme", "Pure-Sparkle-Dark", "-Fps", "30", "-Size", "Large"],
                     env_ovr,
                 )
                 self.assertEqual(
                     res2.returncode,
                     0,
-                    f"Live Install Pure-Sparkle-Dark failed:\nSTDOUT:\n{res2.stdout}\nSTDERR:\n{res2.stderr}",
+                    f"Live Install Pure-Sparkle-Dark 30fps failed:\nSTDOUT:\n{res2.stdout}\nSTDERR:\n{res2.stderr}",
                 )
                 self.assertEqual(
                     snap_file.read_bytes(),
@@ -516,6 +525,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
 
                 active2 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
                 self.assertEqual(active2[""][2], SCHEME_NAMES["Pure-Sparkle-Dark"])
+                self.assertIn("\\Motions\\", str(active2["Arrow"][2]))
                 self.assertEqual(active2["Scheme Source"][2], 1)
                 self.assertEqual(active2["CursorBaseSize"][2], 64)
                 acc2 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])

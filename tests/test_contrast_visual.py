@@ -168,10 +168,15 @@ class TestContrastAndVisualQuality(unittest.TestCase):
     def _iter_theme_assets(self):
         for theme_name in THEME_NAMES:
             theme_dir = THEMES_DIR / theme_name
-            scheme = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
+            scheme30 = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
+            scheme60 = json.loads((theme_dir / "Scheme-60fps.json").read_text(encoding="utf-8"))
             yield theme_name, "Normal-Still", theme_dir / "Normal-Still.cur"
             for role in CANONICAL_ROLES:
-                yield theme_name, role, theme_dir / scheme["Roles"][role]
+                rel30 = scheme30["Roles"][role]
+                yield theme_name, role, theme_dir / rel30
+                rel60 = scheme60["Roles"][role]
+                if rel60 != rel30:
+                    yield theme_name, f"{role}@60fps", theme_dir / rel60
 
     def _assert_frame_contrast(
         self,
@@ -436,6 +441,26 @@ class TestContrastAndVisualQuality(unittest.TestCase):
         d2 = sd_ring_arc(px2, py2, 0.5, 0.5, 0.2, 0.02, start_angle=0.0, sweep_angle=math.pi / 3.0)
         self.assertLess(float(d2[0]), -0.015, f"+30 deg midpoint should be inside arc, got {float(d2[0])}")
         self.assertGreater(float(d2[1]), 0.2, f"-150 deg opposite point should be outside arc, got {float(d2[1])}")
+
+    def test_avatar_has_no_opaque_white_sticker_outline(self) -> None:
+        from engine.avatar import _get_prepared_sprite
+
+        for surface in ("light", "dark"):
+            with self.subTest(surface=surface):
+                sprite = np.asarray(_get_prepared_sprite("normal", 64, surface), dtype=np.uint8)
+                # Semi-opaque perimeter pixels outside the solid lineart should be dark soft shadow,
+                # NOT bright white sticker halo (luminance > 220 with high alpha).
+                a = sprite[..., 3]
+                border_band = (a >= 30) & (a <= 140)
+                if border_band.any():
+                    rgb = sprite[border_band, :3].astype(np.float32)
+                    lum = 0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2]
+                    white_halo_ratio = float((lum > 225.0).mean())
+                    self.assertLess(
+                        white_halo_ratio,
+                        0.08,
+                        f"Avatar sprite ({surface}) has white sticker halo residue: ratio={white_halo_ratio:.3f}",
+                    )
 
 
 if __name__ == "__main__":
