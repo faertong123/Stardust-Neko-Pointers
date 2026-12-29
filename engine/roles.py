@@ -110,22 +110,11 @@ _PURE_ROLE_FILES: dict[str, str] = {
 }
 
 
-def _to_60fps_map(role_map: dict[str, str]) -> dict[str, str]:
-    return {
-        role: (rel.replace("Motions/", "Motions-60fps/", 1) if rel.startswith("Motions/") else rel)
-        for role, rel in role_map.items()
-    }
-
-
 ROLE_FILES: dict[str, dict[str, str]] = {
     "Soft-Companion-Light": dict(_SOFT_ROLE_FILES),
     "Soft-Companion-Dark": dict(_SOFT_ROLE_FILES),
     "Pure-Sparkle-Light": dict(_PURE_ROLE_FILES),
     "Pure-Sparkle-Dark": dict(_PURE_ROLE_FILES),
-}
-
-ROLE_FILES_60FPS: dict[str, dict[str, str]] = {
-    theme: _to_60fps_map(role_map) for theme, role_map in ROLE_FILES.items()
 }
 
 _SOFT_HOTSPOTS: dict[str, tuple[float, float]] = {
@@ -1182,94 +1171,139 @@ def _render_timeline_to_ani(
     write_ani(out_path, frame_cur_bytes, list(timeline.seq), list(timeline.rates), default_rate=timeline.default_rate)
 
 
-def build_theme(
-    theme: str,
-    output_dir: str | Path,
-    *,
-    supersample: int = 4,
-    fps_modes: tuple[int, ...] = SUPPORTED_FPS,
-    progress_cb: Callable[[str], None] | None = None,
-) -> Path:
-    """Generate all 17 roles (shared static .cur + 30 FPS & 60 FPS .ani), Normal-Still.cur, and manifests."""
-    if theme not in THEME_NAMES:
-        raise ValueError(f"Unknown theme {theme!r}")
-    for fps in fps_modes:
-        if fps not in SUPPORTED_FPS:
-            raise ValueError(f"Unsupported fps={fps!r}; expected subset of {SUPPORTED_FPS}")
-
-    theme_dir = Path(output_dir)
+def _clean_theme_subdirs(theme_dir: Path) -> None:
     theme_dir.mkdir(parents=True, exist_ok=True)
-    for sub in ("Motions", "Motions-60fps", "Shapes"):
+    for sub in ("Motions", "Shapes"):
         p = theme_dir / sub
         if p.is_dir():
             for old_f in p.iterdir():
                 if old_f.is_file():
                     old_f.unlink()
 
-    role_map_30 = ROLE_FILES[theme]
-    role_map_60 = ROLE_FILES_60FPS[theme]
+
+def build_theme(
+    theme: str,
+    output_dir: str | Path,
+    *,
+    fps: int = BASE_FPS,
+    supersample: int = 4,
+    progress_cb: Callable[[str], None] | None = None,
+) -> Path:
+    """Generate a single self-contained 17-role cursor theme at the requested FPS (30 or 60)."""
+    if theme not in THEME_NAMES:
+        raise ValueError(f"Unknown theme {theme!r}")
+    if fps not in SUPPORTED_FPS:
+        raise ValueError(f"Unsupported fps={fps!r}; expected one of {SUPPORTED_FPS}")
+
+    theme_dir = Path(output_dir)
+    _clean_theme_subdirs(theme_dir)
+    role_map = ROLE_FILES[theme]
 
     if progress_cb:
-        progress_cb(f"[{theme}] Normal-Still.cur")
+        progress_cb(f"[{theme}@{fps}fps] Normal-Still.cur")
     still_imgs = {sz: render_role_frame(theme, "Arrow", sz, CompanionPose(), supersample=supersample) for sz in CUR_SIZES}
     write_cur(theme_dir / "Normal-Still.cur", still_imgs, hotspots_for_sizes(theme, "Arrow", CUR_SIZES))
 
     for role in CANONICAL_ROLES:
-        rel_30 = role_map_30[role]
-        timeline_30 = build_role_timeline(theme, role, fps=30)
-        if timeline_30 is None:
+        rel = role_map[role]
+        timeline = build_role_timeline(theme, role, fps=fps)
+        if timeline is None:
             if progress_cb:
-                progress_cb(f"[{theme}] {role} -> {rel_30} (shared static)")
+                progress_cb(f"[{theme}@{fps}fps] {role} -> {rel}")
             imgs = {sz: render_role_frame(theme, role, sz, CompanionPose(), supersample=supersample) for sz in CUR_SIZES}
-            write_cur(theme_dir / rel_30, imgs, hotspots_for_sizes(theme, role, CUR_SIZES))
+            write_cur(theme_dir / rel, imgs, hotspots_for_sizes(theme, role, CUR_SIZES))
+        else:
+            if progress_cb:
+                progress_cb(f"[{theme}@{fps}fps] {role} -> {rel}")
+            hs_map = hotspots_for_sizes(theme, role, ANI_SIZES)
+            base_cache = _make_static_base_cache(theme, role, ANI_SIZES, supersample)
+            _render_timeline_to_ani(
+                theme,
+                role,
+                timeline,
+                theme_dir / rel,
+                supersample=supersample,
+                base_cache=base_cache,
+                hs_map=hs_map,
+            )
+
+    scheme = {
+        "Theme": theme,
+        "Fps": int(fps),
+        "Roles": {role: role_map[role] for role in CANONICAL_ROLES},
+    }
+    (theme_dir / "Scheme.json").write_text(json.dumps(scheme, indent=2) + "\n", encoding="utf-8")
+    return theme_dir
+
+
+def build_theme_editions(
+    theme: str,
+    themes_root: str | Path,
+    *,
+    fps_modes: tuple[int, ...] = SUPPORTED_FPS,
+    supersample: int = 4,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[int, Path]:
+    """Generate separated `themes/<fps>fps/<Theme>` editions while reusing static renders in memory."""
+    if theme not in THEME_NAMES:
+        raise ValueError(f"Unknown theme {theme!r}")
+    for fps in fps_modes:
+        if fps not in SUPPORTED_FPS:
+            raise ValueError(f"Unsupported fps={fps!r}; expected subset of {SUPPORTED_FPS}")
+
+    root = Path(themes_root)
+    edition_dirs: dict[int, Path] = {}
+    for fps in fps_modes:
+        tdir = root / f"{fps}fps" / theme
+        _clean_theme_subdirs(tdir)
+        edition_dirs[fps] = tdir
+
+    role_map = ROLE_FILES[theme]
+
+    if progress_cb:
+        progress_cb(f"[{theme}] Normal-Still.cur -> {list(fps_modes)} fps")
+    still_imgs = {sz: render_role_frame(theme, "Arrow", sz, CompanionPose(), supersample=supersample) for sz in CUR_SIZES}
+    still_bytes = encode_cur(still_imgs, hotspots_for_sizes(theme, "Arrow", CUR_SIZES))
+    for tdir in edition_dirs.values():
+        (tdir / "Normal-Still.cur").write_bytes(still_bytes)
+
+    for role in CANONICAL_ROLES:
+        rel = role_map[role]
+        probe_timeline = build_role_timeline(theme, role, fps=fps_modes[0])
+        if probe_timeline is None:
+            if progress_cb:
+                progress_cb(f"[{theme}] {role} -> {rel} (static)")
+            imgs = {sz: render_role_frame(theme, role, sz, CompanionPose(), supersample=supersample) for sz in CUR_SIZES}
+            cur_bytes = encode_cur(imgs, hotspots_for_sizes(theme, role, CUR_SIZES))
+            for tdir in edition_dirs.values():
+                dst = tdir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(cur_bytes)
             continue
 
         hs_map = hotspots_for_sizes(theme, role, ANI_SIZES)
         base_cache = _make_static_base_cache(theme, role, ANI_SIZES, supersample)
-
-        if 30 in fps_modes:
+        for fps in fps_modes:
+            timeline = build_role_timeline(theme, role, fps=fps)
+            assert timeline is not None
             if progress_cb:
-                progress_cb(f"[{theme}] {role} (30 FPS) -> {rel_30}")
+                progress_cb(f"[{theme}@{fps}fps] {role} -> {rel}")
             _render_timeline_to_ani(
                 theme,
                 role,
-                timeline_30,
-                theme_dir / rel_30,
+                timeline,
+                edition_dirs[fps] / rel,
                 supersample=supersample,
                 base_cache=base_cache,
                 hs_map=hs_map,
             )
 
-        if 60 in fps_modes:
-            rel_60 = role_map_60[role]
-            timeline_60 = build_role_timeline(theme, role, fps=60)
-            assert timeline_60 is not None
-            if progress_cb:
-                progress_cb(f"[{theme}] {role} (60 FPS) -> {rel_60}")
-            _render_timeline_to_ani(
-                theme,
-                role,
-                timeline_60,
-                theme_dir / rel_60,
-                supersample=supersample,
-                base_cache=base_cache,
-                hs_map=hs_map,
-            )
-
-    if 30 in fps_modes:
-        scheme_30 = {
+    for fps, tdir in edition_dirs.items():
+        scheme = {
             "Theme": theme,
-            "Fps": 30,
-            "Roles": {role: role_map_30[role] for role in CANONICAL_ROLES},
+            "Fps": int(fps),
+            "Roles": {role: role_map[role] for role in CANONICAL_ROLES},
         }
-        (theme_dir / "Scheme.json").write_text(json.dumps(scheme_30, indent=2) + "\n", encoding="utf-8")
+        (tdir / "Scheme.json").write_text(json.dumps(scheme, indent=2) + "\n", encoding="utf-8")
 
-    if 60 in fps_modes:
-        scheme_60 = {
-            "Theme": theme,
-            "Fps": 60,
-            "Roles": {role: role_map_60[role] for role in CANONICAL_ROLES},
-        }
-        (theme_dir / "Scheme-60fps.json").write_text(json.dumps(scheme_60, indent=2) + "\n", encoding="utf-8")
-
-    return theme_dir
+    return edition_dirs

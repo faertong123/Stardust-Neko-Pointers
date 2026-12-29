@@ -396,11 +396,10 @@ class TestBinaryAndWin32(unittest.TestCase):
         cls.user32, cls.gdi32 = _setup_win32()
 
     def _load_scheme(self, theme_name: str, fps: int = 30) -> tuple[Path, dict]:
-        theme_dir = THEMES_DIR / theme_name
+        theme_dir = THEMES_DIR / f"{fps}fps" / theme_name
         self.assertTrue(theme_dir.is_dir(), f"Missing theme directory: {theme_dir}")
-        manifest_name = "Scheme-60fps.json" if fps == 60 else "Scheme.json"
-        scheme_path = theme_dir / manifest_name
-        self.assertTrue(scheme_path.is_file(), f"Missing {manifest_name}: {scheme_path}")
+        scheme_path = theme_dir / "Scheme.json"
+        self.assertTrue(scheme_path.is_file(), f"Missing Scheme.json: {scheme_path}")
         scheme = json.loads(scheme_path.read_text(encoding="utf-8"))
         self.assertEqual(scheme.get("Theme"), theme_name)
         self.assertEqual(scheme.get("Fps"), fps)
@@ -411,11 +410,13 @@ class TestBinaryAndWin32(unittest.TestCase):
 
     def test_all_four_themes_and_17_role_manifests_exist(self) -> None:
         for theme_name in THEME_NAMES:
-            for fps, expected_ani_dir in ((30, "Motions/"), (60, "Motions-60fps/")):
+            for fps in (30, 60):
                 with self.subTest(theme=theme_name, fps=fps):
                     theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
                     normal_still = theme_dir / "Normal-Still.cur"
                     self.assertTrue(normal_still.is_file(), f"Missing {normal_still}")
+                    self.assertFalse((theme_dir / "Motions-60fps").exists(), f"Unexpected merged Motions-60fps in {theme_dir}")
+                    self.assertFalse((theme_dir / "Scheme-60fps.json").exists(), f"Unexpected merged Scheme-60fps.json in {theme_dir}")
                     ani_roles = SOFT_ANI_ROLES if theme_name.startswith("Soft-Companion") else PURE_ANI_ROLES
                     for role in CANONICAL_ROLES:
                         rel = scheme["Roles"][role]
@@ -423,7 +424,7 @@ class TestBinaryAndWin32(unittest.TestCase):
                         self.assertTrue(asset.is_file(), f"{theme_name}@{fps}fps role {role} missing asset: {asset}")
                         if role in ani_roles:
                             self.assertTrue(
-                                rel.startswith(expected_ani_dir) and rel.endswith(".ani"),
+                                rel.startswith("Motions/") and rel.endswith(".ani"),
                                 f"{theme_name}@{fps}fps/{role} -> {rel}",
                             )
                         else:
@@ -433,24 +434,25 @@ class TestBinaryAndWin32(unittest.TestCase):
                             )
 
     def test_cur_headers_pixels_hotspots_and_and_masks(self) -> None:
-        for theme_name in THEME_NAMES:
-            theme_dir, scheme = self._load_scheme(theme_name)
-            cur_targets: list[tuple[str, Path, tuple[float, float]]] = [
-                ("Normal-Still", theme_dir / "Normal-Still.cur", HOTSPOTS_NORM[theme_name]["Arrow"])
-            ]
-            for role, rel in scheme["Roles"].items():
-                if rel.lower().endswith(".cur"):
-                    cur_targets.append((role, theme_dir / rel, HOTSPOTS_NORM[theme_name][role]))
+        for fps in (30, 60):
+            for theme_name in THEME_NAMES:
+                theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
+                cur_targets: list[tuple[str, Path, tuple[float, float]]] = [
+                    ("Normal-Still", theme_dir / "Normal-Still.cur", HOTSPOTS_NORM[theme_name]["Arrow"])
+                ]
+                for role, rel in scheme["Roles"].items():
+                    if rel.lower().endswith(".cur"):
+                        cur_targets.append((role, theme_dir / rel, HOTSPOTS_NORM[theme_name][role]))
 
-            for label, cur_path, norm_xy in cur_targets:
-                with self.subTest(theme=theme_name, file=cur_path.name, role=label):
-                    entries = parse_cur_bytes(cur_path.read_bytes())
-                    sizes = [e["width"] for e in entries]
-                    self.assertEqual(sizes, EXPECTED_CUR_SIZES)
-                    for e in entries:
-                        self.assertEqual(e["width"], e["height"])
-                        exp_xy = expected_hotspot(norm_xy, e["width"])
-                        verify_cur_pixels_and_mask(e, exp_xy)
+                for label, cur_path, norm_xy in cur_targets:
+                    with self.subTest(fps=fps, theme=theme_name, file=cur_path.name, role=label):
+                        entries = parse_cur_bytes(cur_path.read_bytes())
+                        sizes = [e["width"] for e in entries]
+                        self.assertEqual(sizes, EXPECTED_CUR_SIZES)
+                        for e in entries:
+                            self.assertEqual(e["width"], e["height"])
+                            exp_xy = expected_hotspot(norm_xy, e["width"])
+                            verify_cur_pixels_and_mask(e, exp_xy)
 
     def test_ani_riff_structure_seq_rate_reuse_and_frames(self) -> None:
         for theme_name in THEME_NAMES:
@@ -553,46 +555,39 @@ class TestBinaryAndWin32(unittest.TestCase):
         IMAGE_CURSOR = 2
         LR_LOADFROMFILE = 0x0010
 
-        for theme_name in THEME_NAMES:
-            theme_dir, scheme30 = self._load_scheme(theme_name, fps=30)
-            _, scheme60 = self._load_scheme(theme_name, fps=60)
-            seen: set[Path] = set()
-            all_files: list[Path] = []
-            for p in (
-                [theme_dir / "Normal-Still.cur"]
-                + [theme_dir / scheme30["Roles"][r] for r in CANONICAL_ROLES]
-                + [theme_dir / scheme60["Roles"][r] for r in CANONICAL_ROLES]
-            ):
-                if p not in seen:
-                    seen.add(p)
-                    all_files.append(p)
-            for asset in all_files:
-                path_str = str(asset)
-                with self.subTest(theme=theme_name, file=str(asset.relative_to(theme_dir))):
-                    hcur = self.user32.LoadCursorFromFileW(path_str)
-                    self.assertTrue(
-                        bool(hcur),
-                        f"LoadCursorFromFileW failed for {asset} (err={ctypes.get_last_error()})",
-                    )
-                    self.assertTrue(self.user32.DestroyCursor(hcur))
-
-                    for sz in WIN32_TEST_SIZES:
-                        # Note per SPEC.md §1.5: LoadImageW(..., 128, 128) on 4-size .ani
-                        # scales 96->128 cleanly while potentially leaving GetLastError()==6;
-                        # verify handle != 0, DrawIconEx succeeds, and DestroyCursor cleans up.
-                        himg = self.user32.LoadImageW(
-                            None, path_str, IMAGE_CURSOR, sz, sz, LR_LOADFROMFILE
-                        )
+        for fps in (30, 60):
+            for theme_name in THEME_NAMES:
+                theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
+                all_files = [theme_dir / "Normal-Still.cur"] + [
+                    theme_dir / scheme["Roles"][r] for r in CANONICAL_ROLES
+                ]
+                for asset in all_files:
+                    path_str = str(asset)
+                    with self.subTest(fps=fps, theme=theme_name, file=str(asset.relative_to(theme_dir))):
+                        hcur = self.user32.LoadCursorFromFileW(path_str)
                         self.assertTrue(
-                            bool(himg),
-                            f"LoadImageW failed for {asset} at {sz}x{sz} (err={ctypes.get_last_error()})",
+                            bool(hcur),
+                            f"LoadCursorFromFileW failed for {asset} (err={ctypes.get_last_error()})",
                         )
-                        try:
-                            self._assert_draw_icon_ex_non_empty(
-                                himg, sz, f"{theme_name}/{asset.name}"
+                        self.assertTrue(self.user32.DestroyCursor(hcur))
+
+                        for sz in WIN32_TEST_SIZES:
+                            # Note per SPEC.md §1.5: LoadImageW(..., 128, 128) on 4-size .ani
+                            # scales 96->128 cleanly while potentially leaving GetLastError()==6;
+                            # verify handle != 0, DrawIconEx succeeds, and DestroyCursor cleans up.
+                            himg = self.user32.LoadImageW(
+                                None, path_str, IMAGE_CURSOR, sz, sz, LR_LOADFROMFILE
                             )
-                        finally:
-                            self.assertTrue(self.user32.DestroyCursor(himg))
+                            self.assertTrue(
+                                bool(himg),
+                                f"LoadImageW failed for {asset} at {sz}x{sz} (err={ctypes.get_last_error()})",
+                            )
+                            try:
+                                self._assert_draw_icon_ex_non_empty(
+                                    himg, sz, f"{theme_name}/{asset.name}"
+                                )
+                            finally:
+                                self.assertTrue(self.user32.DestroyCursor(himg))
 
 
 if __name__ == "__main__":

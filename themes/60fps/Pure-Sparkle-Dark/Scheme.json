@@ -1,0 +1,23 @@
+{
+  "Theme": "Pure-Sparkle-Dark",
+  "Fps": 60,
+  "Roles": {
+    "Arrow": "Motions/normal-cycle.ani",
+    "Help": "Shapes/help.cur",
+    "AppStarting": "Motions/role-app-starting.ani",
+    "Wait": "Motions/role-wait.ani",
+    "Crosshair": "Shapes/crosshair.cur",
+    "IBeam": "Shapes/ibeam.cur",
+    "NWPen": "Shapes/pen.cur",
+    "No": "Shapes/no.cur",
+    "SizeNS": "Shapes/size-ns.cur",
+    "SizeWE": "Shapes/size-we.cur",
+    "SizeNWSE": "Shapes/size-nwse.cur",
+    "SizeNESW": "Shapes/size-nesw.cur",
+    "SizeAll": "Shapes/size-all.cur",
+    "UpArrow": "Shapes/up-arrow.cur",
+    "Hand": "Motions/role-link.ani",
+    "Pin": "Shapes/pin.cur",
+    "Person": "Shapes/person.cur"
+  }
+}

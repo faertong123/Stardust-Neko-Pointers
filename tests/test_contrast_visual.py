@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 THEMES_DIR = REPO_ROOT / "themes"
+PREVIEWS_DIR = REPO_ROOT / "previews"
 
 CANONICAL_ROLES = [
     "Arrow",
@@ -166,17 +167,17 @@ def iter_role_sampled_frames_rgba(
 
 class TestContrastAndVisualQuality(unittest.TestCase):
     def _iter_theme_assets(self):
-        for theme_name in THEME_NAMES:
-            theme_dir = THEMES_DIR / theme_name
-            scheme30 = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
-            scheme60 = json.loads((theme_dir / "Scheme-60fps.json").read_text(encoding="utf-8"))
-            yield theme_name, "Normal-Still", theme_dir / "Normal-Still.cur"
-            for role in CANONICAL_ROLES:
-                rel30 = scheme30["Roles"][role]
-                yield theme_name, role, theme_dir / rel30
-                rel60 = scheme60["Roles"][role]
-                if rel60 != rel30:
-                    yield theme_name, f"{role}@60fps", theme_dir / rel60
+        for fps in (30, 60):
+            for theme_name in THEME_NAMES:
+                theme_dir = THEMES_DIR / f"{fps}fps" / theme_name
+                scheme = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
+                if fps == 30:
+                    yield f"{theme_name}@{fps}fps", "Normal-Still", theme_dir / "Normal-Still.cur"
+                for role in CANONICAL_ROLES:
+                    rel = scheme["Roles"][role]
+                    if fps == 60 and rel.endswith(".cur"):
+                        continue
+                    yield f"{theme_name}@{fps}fps", role, theme_dir / rel
 
     def _assert_frame_contrast(
         self,
@@ -293,7 +294,7 @@ class TestContrastAndVisualQuality(unittest.TestCase):
 
     def test_32px_crosshair_and_size_all_local_clearance(self) -> None:
         for theme_name in THEME_NAMES:
-            theme_dir = THEMES_DIR / theme_name
+            theme_dir = THEMES_DIR / "60fps" / theme_name
             scheme = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
 
             with self.subTest(theme=theme_name, role="Crosshair"):
@@ -356,24 +357,25 @@ class TestContrastAndVisualQuality(unittest.TestCase):
                     )
 
     def test_soft_companion_no_rest_frame_has_crimson_hiss_accent(self) -> None:
-        for theme_name in ("Soft-Companion-Light", "Soft-Companion-Dark"):
-            theme_dir = THEMES_DIR / theme_name
-            scheme = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
-            no_path = theme_dir / scheme["Roles"]["No"]
-            for size in (32, 64):
-                with self.subTest(theme=theme_name, size=size):
-                    rows, _ = load_role_rgba(no_path, size)
-                    hiss_pixels = [
-                        px
-                        for row in rows
-                        for px in row
-                        if px[3] >= 128 and px[0] > 200 and (px[0] - px[2]) > 60
-                    ]
-                    self.assertGreater(
-                        len(hiss_pixels),
-                        0,
-                        f"{theme_name}/No@{size} frame 0 missing crimson_hiss accent pixels (R>200, R-B>60)",
-                    )
+        for fps in (30, 60):
+            for theme_name in ("Soft-Companion-Light", "Soft-Companion-Dark"):
+                theme_dir = THEMES_DIR / f"{fps}fps" / theme_name
+                scheme = json.loads((theme_dir / "Scheme.json").read_text(encoding="utf-8"))
+                no_path = theme_dir / scheme["Roles"]["No"]
+                for size in (32, 64):
+                    with self.subTest(fps=fps, theme=theme_name, size=size):
+                        rows, _ = load_role_rgba(no_path, size)
+                        hiss_pixels = [
+                            px
+                            for row in rows
+                            for px in row
+                            if px[3] >= 128 and px[0] > 200 and (px[0] - px[2]) > 60
+                        ]
+                        self.assertGreater(
+                            len(hiss_pixels),
+                            0,
+                            f"{theme_name}/No@{size} frame 0 missing crimson_hiss accent pixels (R>200, R-B>60)",
+                        )
 
     def test_animated_ani_frames_have_visible_motion(self) -> None:
         for theme_name, role, asset in self._iter_theme_assets():
@@ -402,9 +404,9 @@ class TestContrastAndVisualQuality(unittest.TestCase):
             Image = None
 
         for theme_name, filenames in required_previews.items():
-            theme_dir = THEMES_DIR / theme_name
+            preview_dir = PREVIEWS_DIR / theme_name
             for fname in filenames:
-                p = theme_dir / fname
+                p = preview_dir / fname
                 with self.subTest(theme=theme_name, preview=fname):
                     self.assertTrue(p.is_file(), f"Missing preview artifact: {p}")
                     self.assertGreater(p.stat().st_size, 1024, f"Preview artifact too small: {p}")

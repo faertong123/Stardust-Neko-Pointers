@@ -86,7 +86,7 @@ def _theme_chrome(surface: str) -> tuple[tuple[int, int, int], tuple[int, int, i
     return (247, 245, 252), (33, 20, 56), (96, 80, 128), (224, 215, 242), (255, 255, 255)
 
 
-def generate_preview_banner(theme_dir: Path, scheme: dict) -> Path:
+def generate_preview_banner(theme_dir: Path, scheme: dict, *, out_dir: Path | None = None) -> Path:
     theme_name = str(scheme["Theme"])
     family, surface = theme_parts(theme_name)
     sp = get_surface_palette(surface)
@@ -134,13 +134,15 @@ def generate_preview_banner(theme_dir: Path, scheme: dict) -> Path:
             draw.text((cx, cy + 78), role, fill=txt_main, font=f_label, anchor="mm")
             draw.text((cx, cy + 100), ROLE_LABELS[role], fill=txt_sub, font=f_role, anchor="mm")
 
-    draw.text((58, h - 54), "多分辨率 32/48/64/96/128 px  ·  30 FPS & 60 FPS 双帧率 RIFF seq+rate  ·  WCAG >= 4.5 & APCA >= 60", fill=ink_muted, font=f_sub)
-    out_path = theme_dir / "Preview.png"
+    draw.text((58, h - 54), "多分辨率 32/48/64/96/128 px  ·  独立 60 FPS / 30 FPS 双版  ·  WCAG >= 4.5 & APCA >= 60", fill=ink_muted, font=f_sub)
+    dest = out_dir if out_dir is not None else theme_dir
+    dest.mkdir(parents=True, exist_ok=True)
+    out_path = dest / "Preview.png"
     img.convert("RGB").save(out_path, format="PNG", optimize=True)
     return out_path
 
 
-def generate_windows_roles_sheet(theme_dir: Path, scheme: dict) -> Path:
+def generate_windows_roles_sheet(theme_dir: Path, scheme: dict, *, out_dir: Path | None = None) -> Path:
     theme_name = str(scheme["Theme"])
     family, surface = theme_parts(theme_name)
     roles_map = scheme["Roles"]
@@ -216,7 +218,9 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict) -> Path:
         draw.text((x0 + 18, ly), line, fill=(244, 240, 255), font=f_desc)
         ly += 21
 
-    out_path = theme_dir / "Windows-Roles.png"
+    dest = out_dir if out_dir is not None else theme_dir
+    dest.mkdir(parents=True, exist_ok=True)
+    out_path = dest / "Windows-Roles.png"
     img.convert("RGB").save(out_path, format="PNG", optimize=True)
     return out_path
 
@@ -271,7 +275,7 @@ def _sample_ani_frame_at_ms(ani: AniFile, t_ms: float) -> np.ndarray:
     return _pick_size_rgba(ani.frames[frame_idx], 96)
 
 
-def generate_animated_roles_gif(theme_dir: Path, scheme: dict) -> Path:
+def generate_animated_roles_gif(theme_dir: Path, scheme: dict, *, out_dir: Path | None = None) -> Path:
     theme_name = str(scheme["Theme"])
     family, surface = theme_parts(theme_name)
     bg_col, ink_main, ink_muted, border_col, card_bg = _theme_chrome(surface)
@@ -329,10 +333,12 @@ def generate_animated_roles_gif(theme_dir: Path, scheme: dict) -> Path:
             _paste_rgba(frame_img, rgba96, cx, cy, size=96)
         gif_frames.append(frame_img)
 
-    return _save_gif(gif_frames, durations, theme_dir / "Animated-Roles.gif", optimize=True)
+    dest = out_dir if out_dir is not None else theme_dir
+    dest.mkdir(parents=True, exist_ok=True)
+    return _save_gif(gif_frames, durations, dest / "Animated-Roles.gif", optimize=True)
 
 
-def generate_normal_loop_gif(theme_dir: Path, scheme: dict) -> Path | None:
+def generate_normal_loop_gif(theme_dir: Path, scheme: dict, *, out_dir: Path | None = None) -> Path | None:
     arrow_rel = str(scheme["Roles"]["Arrow"])
     if not arrow_rel.endswith(".ani"):
         return None
@@ -360,12 +366,14 @@ def generate_normal_loop_gif(theme_dir: Path, scheme: dict) -> Path | None:
         _paste_rgba(canvas_img, rgba96, 385, 134, size=96)
         gif_frames.append(canvas_img)
         jiffies = ani.rates[step_idx] if step_idx < len(ani.rates) else ani.header.disp_rate
-        durations.append(max(30, int(round(jiffies * 1000.0 / 60.0))))
+        durations.append(max(20, int(round(jiffies * 1000.0 / 60.0))))
 
-    return _save_gif(gif_frames, durations, theme_dir / "Normal-Loop.gif")
+    dest = out_dir if out_dir is not None else theme_dir
+    dest.mkdir(parents=True, exist_ok=True)
+    return _save_gif(gif_frames, durations, dest / "Normal-Loop.gif")
 
 
-def generate_loading_roles_gif(theme_dir: Path, scheme: dict) -> Path:
+def generate_loading_roles_gif(theme_dir: Path, scheme: dict, *, out_dir: Path | None = None) -> Path:
     theme_name = str(scheme["Theme"])
     _, surface = theme_parts(theme_name)
     bg_col, ink_main, ink_muted, border_col, _ = _theme_chrome(surface)
@@ -401,22 +409,23 @@ def generate_loading_roles_gif(theme_dir: Path, scheme: dict) -> Path:
         _paste_rgba(canvas_img, wait_rgba, 578, 164, size=96)
         gif_frames.append(canvas_img)
 
-    return _save_gif(gif_frames, durations, theme_dir / "Loading-Roles.gif")
+    dest = out_dir if out_dir is not None else theme_dir
+    dest.mkdir(parents=True, exist_ok=True)
+    return _save_gif(gif_frames, durations, dest / "Loading-Roles.gif")
 
 
-def generate_theme_previews(theme_dir: str | Path) -> list[Path]:
+def generate_theme_previews(theme_dir: str | Path, *, out_dir: str | Path | None = None) -> list[Path]:
     tdir = Path(theme_dir)
-    scheme_60 = tdir / "Scheme-60fps.json"
-    scheme_30 = tdir / "Scheme.json"
-    scheme = json.loads(scheme_30.read_text(encoding="utf-8"))
-    gif_scheme = json.loads(scheme_60.read_text(encoding="utf-8")) if scheme_60.is_file() else scheme
+    dest = Path(out_dir) if out_dir is not None else tdir
+    dest.mkdir(parents=True, exist_ok=True)
+    scheme = json.loads((tdir / "Scheme.json").read_text(encoding="utf-8"))
     created: list[Path] = [
-        generate_preview_banner(tdir, scheme),
-        generate_windows_roles_sheet(tdir, scheme),
-        generate_animated_roles_gif(tdir, gif_scheme),
-        generate_loading_roles_gif(tdir, gif_scheme),
+        generate_preview_banner(tdir, scheme, out_dir=dest),
+        generate_windows_roles_sheet(tdir, scheme, out_dir=dest),
+        generate_animated_roles_gif(tdir, scheme, out_dir=dest),
+        generate_loading_roles_gif(tdir, scheme, out_dir=dest),
     ]
-    normal_gif = generate_normal_loop_gif(tdir, scheme)
+    normal_gif = generate_normal_loop_gif(tdir, scheme, out_dir=dest)
     if normal_gif is not None:
         created.append(normal_gif)
     return created

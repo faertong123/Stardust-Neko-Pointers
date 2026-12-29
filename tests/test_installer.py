@@ -11,8 +11,11 @@ import winreg
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROOT_PS1 = REPO_ROOT / "Install-Cursors.ps1"
-ROOT_CMD = REPO_ROOT / "Install.cmd"
+ROOT_CMD_60 = REPO_ROOT / "Install-60fps.cmd"
+ROOT_CMD_30 = REPO_ROOT / "Install-30fps.cmd"
 THEMES_DIR = REPO_ROOT / "themes"
+THEMES_30_DIR = THEMES_DIR / "30fps"
+THEMES_60_DIR = THEMES_DIR / "60fps"
 
 CANONICAL_ROLES = [
     "Arrow",
@@ -213,9 +216,13 @@ class TestInstallerAndHygiene(unittest.TestCase):
             )
 
     def test_ps1_encoding_utf8_bom_crlf_and_ast_syntax(self) -> None:
-        ps1_files = [ROOT_PS1] + [
-            THEMES_DIR / t / "Install-Cursors.ps1" for t in SCHEME_NAMES.keys()
+        ps1_files = [
+            ROOT_PS1,
+            THEMES_30_DIR / "Install-Cursors.ps1",
+            THEMES_60_DIR / "Install-Cursors.ps1",
         ]
+        for ed_dir in (THEMES_30_DIR, THEMES_60_DIR):
+            ps1_files.extend(ed_dir / t / "Install-Cursors.ps1" for t in SCHEME_NAMES.keys())
         # Also include any other .ps1 under repo
         for discovered in REPO_ROOT.rglob("*.ps1"):
             if ".agents" not in discovered.parts and discovered not in ps1_files:
@@ -257,9 +264,15 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 )
 
     def test_cmd_wrappers_exist_with_crlf_and_pure_ascii(self) -> None:
-        cmd_files = [ROOT_CMD] + [
-            THEMES_DIR / t / "Install.cmd" for t in SCHEME_NAMES.keys()
+        self.assertFalse((REPO_ROOT / "Install.cmd").exists(), "Merged root Install.cmd should be split into Install-60fps.cmd and Install-30fps.cmd")
+        cmd_files = [
+            ROOT_CMD_60,
+            ROOT_CMD_30,
+            THEMES_30_DIR / "Install.cmd",
+            THEMES_60_DIR / "Install.cmd",
         ]
+        for ed_dir in (THEMES_30_DIR, THEMES_60_DIR):
+            cmd_files.extend(ed_dir / t / "Install.cmd" for t in SCHEME_NAMES.keys())
         for cmd_file in cmd_files:
             with self.subTest(cmd=str(cmd_file.relative_to(REPO_ROOT))):
                 self.assertTrue(cmd_file.is_file(), f"Missing {cmd_file}")
@@ -270,10 +283,16 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 self.assertNotIn("\n", text.replace("\r\n", ""))
 
     def test_validate_mode_root_and_standalone_themes(self) -> None:
-        targets = [(ROOT_PS1, ["-Action", "Validate"])] + [
-            (THEMES_DIR / t / "Install-Cursors.ps1", ["-Action", "Validate"])
-            for t in SCHEME_NAMES.keys()
+        targets = [
+            (ROOT_PS1, ["-Action", "Validate"]),
+            (THEMES_30_DIR / "Install-Cursors.ps1", ["-Action", "Validate"]),
+            (THEMES_60_DIR / "Install-Cursors.ps1", ["-Action", "Validate"]),
         ]
+        for ed_dir in (THEMES_30_DIR, THEMES_60_DIR):
+            targets.extend(
+                (ed_dir / t / "Install-Cursors.ps1", ["-Action", "Validate"])
+                for t in SCHEME_NAMES.keys()
+            )
         for script, args in targets:
             with self.subTest(script=str(script.relative_to(REPO_ROOT))):
                 res = _run_ps1(script, args)
@@ -297,9 +316,9 @@ class TestInstallerAndHygiene(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp_local:
                 env_ovr = {"LOCALAPPDATA": tmp_local}
 
-                # Install into isolated key with -SkipReload
+                # Install 30fps edition into isolated key with -SkipReload
                 res = _run_ps1(
-                    ROOT_PS1,
+                    THEMES_30_DIR / "Install-Cursors.ps1",
                     [
                         "-Action", "Install",
                         "-Theme", "Soft-Companion-Light",
@@ -385,9 +404,10 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 env_ovr = {"LOCALAPPDATA": tmp_local}
                 snap_file = Path(tmp_local) / "Stardust-Neko-Pointers" / "previous-pointers.clixml"
 
-                # 1. Cancel in Level-2 framerate menu ("1\n0\n\n") must leave registry & snapshot untouched
+                # 1. Cancel in Level-2 size menu ("1\n0\n\n") on 60fps edition must leave registry & snapshot untouched
+                ps1_60 = THEMES_60_DIR / "Install-Cursors.ps1"
                 cancel_res = _run_ps1(
-                    ROOT_PS1,
+                    ps1_60,
                     [
                         "-Action", "Menu",
                         "-RegistryPath", test_subkey,
@@ -398,16 +418,16 @@ class TestInstallerAndHygiene(unittest.TestCase):
                     stdin_text="1\n0\n\n",
                 )
                 self.assertEqual(cancel_res.returncode, 0, f"Menu cancel failed:\n{cancel_res.stdout}\n{cancel_res.stderr}")
-                self.assertFalse(snap_file.exists(), "Cancel in fps menu should not create snapshot")
+                self.assertFalse(snap_file.exists(), "Cancel in size menu should not create snapshot")
                 after_cancel = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
                 self.assertEqual(after_cancel[""][2], "Menu Original Scheme")
                 self.assertEqual(after_cancel["CursorBaseSize"][2], 32)
                 after_cancel_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
                 self.assertEqual(after_cancel_acc["CursorSize"][2], 1)
 
-                # 2. Choose theme [1] Soft-Companion-Light -> fps [1] 60 FPS -> size [2] 48px Medium ("1\n1\n2\n\n")
+                # 2. Clean 2-level flow on 60fps edition: theme [1] Soft-Companion-Light -> size [2] 48px ("1\n2\n\n")
                 apply_res = _run_ps1(
-                    ROOT_PS1,
+                    ps1_60,
                     [
                         "-Action", "Menu",
                         "-RegistryPath", test_subkey,
@@ -415,20 +435,27 @@ class TestInstallerAndHygiene(unittest.TestCase):
                         "-SkipReload",
                     ],
                     env_ovr,
-                    stdin_text="1\n1\n2\n\n",
+                    stdin_text="1\n2\n\n",
                 )
                 self.assertEqual(apply_res.returncode, 0, f"Menu install failed:\n{apply_res.stdout}\n{apply_res.stderr}")
                 self.assertTrue(snap_file.is_file(), "Snapshot missing after menu install")
                 after_apply = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
                 self.assertEqual(after_apply[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
-                self.assertIn("Motions-60fps", str(after_apply["Arrow"][2]))
+                self.assertIn("v2.1-60fps", str(after_apply["Arrow"][2]))
                 self.assertEqual(after_apply["CursorBaseSize"][2], 48)
                 after_apply_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
                 self.assertEqual(after_apply_acc["CursorSize"][2], 2)
 
+                # Verify ONLY the 4 60fps schemes were registered (never mixed with 30fps!)
+                menu_schemes = _snapshot_schemes(test_subkey)
+                for s60 in SCHEME_NAMES_60FPS.values():
+                    self.assertTrue(menu_schemes[s60][0], f"Missing 60fps scheme {s60}")
+                for s30 in SCHEME_NAMES.values():
+                    self.assertFalse(menu_schemes[s30][0], f"60fps installer should NOT register 30fps scheme {s30}")
+
                 # 3. Restore via menu [5] puts both theme and size back
                 restore_res = _run_ps1(
-                    ROOT_PS1,
+                    ps1_60,
                     [
                         "-Action", "Menu",
                         "-RegistryPath", test_subkey,
@@ -465,10 +492,10 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 install_base = Path(tmp_local) / "Stardust-Neko-Pointers"
                 snap_file = install_base / "previous-pointers.clixml"
 
-                # 1. Install Soft-Companion-Light 60 FPS with Medium (48px)
+                # 1. Install Soft-Companion-Light from dedicated 60 FPS edition with Medium (48px)
                 res1 = _run_ps1(
-                    ROOT_PS1,
-                    ["-Action", "Install", "-Theme", "Soft-Companion-Light", "-Fps", "60", "-Size", "Medium"],
+                    THEMES_60_DIR / "Install-Cursors.ps1",
+                    ["-Action", "Install", "-Theme", "Soft-Companion-Light", "-Size", "Medium"],
                     env_ovr,
                 )
                 self.assertEqual(
@@ -480,7 +507,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 snap_bytes_initial = snap_file.read_bytes()
 
                 schemes_after = _snapshot_schemes(live_subkey)
-                for scheme_name in ALL_SCHEME_DISPLAY_NAMES:
+                for scheme_name in SCHEME_NAMES_60FPS.values():
                     self.assertTrue(
                         schemes_after[scheme_name][0],
                         f"Scheme {scheme_name} not registered in HKCU\\Control Panel\\Cursors\\Schemes",
@@ -495,7 +522,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
 
                 active1 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
                 self.assertEqual(active1[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
-                self.assertIn("Motions-60fps", str(active1["Arrow"][2]))
+                self.assertIn("v2.1-60fps", str(active1["Arrow"][2]))
                 self.assertEqual(active1["Scheme Source"][2], 1)
                 self.assertEqual(active1["CursorBaseSize"][2], 48)
                 acc1 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
@@ -506,10 +533,11 @@ class TestInstallerAndHygiene(unittest.TestCase):
                     self.assertTrue(p.is_file(), f"Active {role} pointer missing: {p}")
                     self.assertIn("Soft-Companion-Light", str(p))
 
-                # 2. Switch to Pure-Sparkle-Dark 30 FPS with Large (64px); pre-install snapshot must NOT be overwritten
+                # 2. Switch to Pure-Sparkle-Dark from dedicated 30 FPS edition with Large (64px);
+                # pre-install snapshot must NOT be overwritten
                 res2 = _run_ps1(
-                    ROOT_PS1,
-                    ["-Action", "Install", "-Theme", "Pure-Sparkle-Dark", "-Fps", "30", "-Size", "Large"],
+                    THEMES_30_DIR / "Install-Cursors.ps1",
+                    ["-Action", "Install", "-Theme", "Pure-Sparkle-Dark", "-Size", "Large"],
                     env_ovr,
                 )
                 self.assertEqual(
@@ -520,12 +548,12 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 self.assertEqual(
                     snap_file.read_bytes(),
                     snap_bytes_initial,
-                    "previous-pointers.clixml was overwritten when switching themes!",
+                    "previous-pointers.clixml was overwritten when switching editions!",
                 )
 
                 active2 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
                 self.assertEqual(active2[""][2], SCHEME_NAMES["Pure-Sparkle-Dark"])
-                self.assertIn("\\Motions\\", str(active2["Arrow"][2]))
+                self.assertIn("v2.1-30fps", str(active2["Arrow"][2]))
                 self.assertEqual(active2["Scheme Source"][2], 1)
                 self.assertEqual(active2["CursorBaseSize"][2], 64)
                 acc2 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
