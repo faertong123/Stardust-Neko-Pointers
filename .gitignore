@@ -1,0 +1,19 @@
+# Local agent/skill directories (never commit)
+.agents/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+venv/
+
+# Temporary / OS files
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db

@@ -1,0 +1,560 @@
+import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import uuid
+import winreg
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ROOT_PS1 = REPO_ROOT / "Install-Cursors.ps1"
+ROOT_CMD = REPO_ROOT / "Install.cmd"
+THEMES_DIR = REPO_ROOT / "themes"
+
+CANONICAL_ROLES = [
+    "Arrow",
+    "Help",
+    "AppStarting",
+    "Wait",
+    "Crosshair",
+    "IBeam",
+    "NWPen",
+    "No",
+    "SizeNS",
+    "SizeWE",
+    "SizeNWSE",
+    "SizeNESW",
+    "SizeAll",
+    "UpArrow",
+    "Hand",
+    "Pin",
+    "Person",
+]
+
+TRACKED_VALUES = ["", "Scheme Source", "CursorBaseSize"] + CANONICAL_ROLES
+ACCESSIBILITY_SUBKEY = r"Software\Microsoft\Accessibility"
+SCHEME_NAMES = {
+    "Soft-Companion-Light": "Stardust Neko (Soft-Companion Light)",
+    "Soft-Companion-Dark": "Stardust Neko (Soft-Companion Dark)",
+    "Pure-Sparkle-Light": "Stardust Neko (Pure-Sparkle Light)",
+    "Pure-Sparkle-Dark": "Stardust Neko (Pure-Sparkle Dark)",
+}
+
+
+def _run_ps1(
+    ps1_path: Path,
+    args: list[str],
+    env_overrides: dict[str, str] | None = None,
+    stdin_text: str | None = None,
+) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    if env_overrides:
+        env.update(env_overrides)
+    cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(ps1_path),
+        *args,
+    ]
+    return subprocess.run(
+        cmd,
+        cwd=str(ps1_path.parent),
+        env=env,
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+
+
+def _snapshot_hkcu_values(subkey_path: str, names: list[str]) -> dict[str, tuple[bool, int | None, object]]:
+    snapshot: dict[str, tuple[bool, int | None, object]] = {}
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey_path, 0, winreg.KEY_READ) as key:
+        for name in names:
+            try:
+                val, reg_type = winreg.QueryValueEx(key, name)
+                snapshot[name] = (True, reg_type, val)
+            except FileNotFoundError:
+                snapshot[name] = (False, None, None)
+    return snapshot
+
+
+def _snapshot_schemes(subkey_path: str) -> dict[str, tuple[bool, int | None, object]]:
+    schemes_path = f"{subkey_path}\\Schemes"
+    try:
+        return _snapshot_hkcu_values(schemes_path, list(SCHEME_NAMES.values()))
+    except FileNotFoundError:
+        return {name: (False, None, None) for name in SCHEME_NAMES.values()}
+
+
+def _restore_hkcu_values(
+    subkey_path: str, snapshot: dict[str, tuple[bool, int | None, object]]
+) -> None:
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER, subkey_path, 0, winreg.KEY_SET_VALUE
+    ) as key:
+        for name, (present, reg_type, val) in snapshot.items():
+            if present:
+                winreg.SetValueEx(key, name, 0, reg_type, val)
+            else:
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+
+
+def _reload_win32_cursors() -> None:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        wintypes.LPVOID,
+        wintypes.UINT,
+    ]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    ok = user32.SystemParametersInfoW(0x0057, 0, None, 0)
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _query_win32_cursor_size() -> int:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    val = wintypes.DWORD(0)
+    ok = user32.SystemParametersInfoW(0x2028, 0, ctypes.byref(val), 0)
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return int(val.value)
+
+
+def _set_win32_cursor_size(size: int) -> None:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    ok = user32.SystemParametersInfoW(0x2029, 0, ctypes.c_void_p(int(size)), 0x03)
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _delete_hkcu_tree(subkey_path: str) -> None:
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, subkey_path, 0, winreg.KEY_READ | winreg.KEY_WRITE
+        ) as key:
+            while True:
+                try:
+                    child = winreg.EnumKey(key, 0)
+                    _delete_hkcu_tree(f"{subkey_path}\\{child}")
+                except OSError:
+                    break
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey_path)
+    except FileNotFoundError:
+        pass
+
+
+class TestInstallerAndHygiene(unittest.TestCase):
+    def test_gitignore_excludes_agents_and_untracked(self) -> None:
+        gitignore = REPO_ROOT / ".gitignore"
+        self.assertTrue(gitignore.is_file(), "Missing .gitignore at repository root")
+        lines = [
+            ln.strip()
+            for ln in gitignore.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertTrue(
+            any(ln in (".agents", ".agents/", "/.agents", "/.agents/") for ln in lines),
+            f".gitignore does not exclude .agents/: {lines}",
+        )
+
+        git_check = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        if git_check.returncode == 0 and git_check.stdout.strip() == "true":
+            tracked = subprocess.run(
+                ["git", "ls-files", ".agents"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                tracked.stdout.strip(),
+                "",
+                f".agents/ files are tracked by git:\n{tracked.stdout}",
+            )
+
+    def test_ps1_encoding_utf8_bom_crlf_and_ast_syntax(self) -> None:
+        ps1_files = [ROOT_PS1] + [
+            THEMES_DIR / t / "Install-Cursors.ps1" for t in SCHEME_NAMES.keys()
+        ]
+        # Also include any other .ps1 under repo
+        for discovered in REPO_ROOT.rglob("*.ps1"):
+            if ".agents" not in discovered.parts and discovered not in ps1_files:
+                ps1_files.append(discovered)
+
+        for ps1 in ps1_files:
+            with self.subTest(script=str(ps1.relative_to(REPO_ROOT))):
+                self.assertTrue(ps1.is_file(), f"Missing script: {ps1}")
+                raw = ps1.read_bytes()
+                self.assertTrue(
+                    raw.startswith(b"\xef\xbb\xbf"),
+                    f"{ps1} must start with UTF-8 BOM (EF BB BF)",
+                )
+                text = raw[3:].decode("utf-8")
+                self.assertIn("\r\n", text, f"{ps1} must use CRLF line endings")
+                self.assertNotIn(
+                    "\n",
+                    text.replace("\r\n", ""),
+                    f"{ps1} contains bare LF without CR",
+                )
+
+                ast_cmd = (
+                    "$errs = $null; $toks = $null; "
+                    f"[void][System.Management.Automation.Language.Parser]::ParseFile('{str(ps1)}', [ref]$toks, [ref]$errs); "
+                    "if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { $_.Message }; exit 1 }"
+                )
+                res = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-Command", ast_cmd],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    f"PowerShell AST syntax error in {ps1}:\n{res.stdout}\n{res.stderr}",
+                )
+
+    def test_cmd_wrappers_exist_with_crlf_and_pure_ascii(self) -> None:
+        cmd_files = [ROOT_CMD] + [
+            THEMES_DIR / t / "Install.cmd" for t in SCHEME_NAMES.keys()
+        ]
+        for cmd_file in cmd_files:
+            with self.subTest(cmd=str(cmd_file.relative_to(REPO_ROOT))):
+                self.assertTrue(cmd_file.is_file(), f"Missing {cmd_file}")
+                raw = cmd_file.read_bytes()
+                self.assertTrue(all(b <= 127 for b in raw), f"{cmd_file} must be pure ASCII")
+                text = raw.decode("ascii")
+                self.assertIn("\r\n", text)
+                self.assertNotIn("\n", text.replace("\r\n", ""))
+
+    def test_validate_mode_root_and_standalone_themes(self) -> None:
+        targets = [(ROOT_PS1, ["-Action", "Validate"])] + [
+            (THEMES_DIR / t / "Install-Cursors.ps1", ["-Action", "Validate"])
+            for t in SCHEME_NAMES.keys()
+        ]
+        for script, args in targets:
+            with self.subTest(script=str(script.relative_to(REPO_ROOT))):
+                res = _run_ps1(script, args)
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    f"Validate failed for {script}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+                )
+
+    def test_isolated_registry_install_restore_and_rollback(self) -> None:
+        test_subkey = f"Software\\StardustNekoPointersTest_{uuid.uuid4().hex[:12]}"
+        try:
+            # Seed isolated HKCU key with sentinel values
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_SET_VALUE
+            ) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Original Test Scheme")
+                winreg.SetValueEx(k, "Scheme Source", 0, winreg.REG_DWORD, 2)
+                winreg.SetValueEx(k, "Arrow", 0, winreg.REG_EXPAND_SZ, "%SystemRoot%\\cursors\\aero_arrow.cur")
+
+            with tempfile.TemporaryDirectory() as tmp_local:
+                env_ovr = {"LOCALAPPDATA": tmp_local}
+
+                # Install into isolated key with -SkipReload
+                res = _run_ps1(
+                    ROOT_PS1,
+                    [
+                        "-Action", "Install",
+                        "-Theme", "Soft-Companion-Light",
+                        "-RegistryPath", test_subkey,
+                        "-SkipReload",
+                    ],
+                    env_ovr,
+                )
+                self.assertEqual(res.returncode, 0, f"Isolated install failed:\n{res.stdout}\n{res.stderr}")
+
+                snap_file = Path(tmp_local) / "Stardust-Neko-Pointers" / "previous-pointers.clixml"
+                self.assertTrue(snap_file.is_file(), "Snapshot .clixml was not created")
+
+                snap = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                self.assertEqual(snap[""][2], SCHEME_NAMES["Soft-Companion-Light"])
+                self.assertEqual(snap["Scheme Source"][2], 1)
+
+                # Corrupt snapshot and verify Restore fails cleanly without deleting snapshot
+                orig_snap_bytes = snap_file.read_bytes()
+                snap_file.write_text("<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj RefId=\"0\"><TN RefId=\"0\"><T>System.String</T></TN><S>bad</S></Obj></Objs>", encoding="utf-8")
+                bad_restore = _run_ps1(
+                    ROOT_PS1,
+                    ["-Action", "Restore", "-RegistryPath", test_subkey, "-SkipReload"],
+                    env_ovr,
+                )
+                self.assertNotEqual(bad_restore.returncode, 0)
+                self.assertTrue(snap_file.is_file())
+
+                # Restore original snapshot bytes and run Restore
+                snap_file.write_bytes(orig_snap_bytes)
+                good_restore = _run_ps1(
+                    ROOT_PS1,
+                    ["-Action", "Restore", "-RegistryPath", test_subkey, "-SkipReload"],
+                    env_ovr,
+                )
+                self.assertEqual(good_restore.returncode, 0, f"Isolated restore failed:\n{good_restore.stdout}\n{good_restore.stderr}")
+                self.assertFalse(snap_file.exists())
+
+                restored = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                self.assertEqual(restored[""], (True, winreg.REG_SZ, "Original Test Scheme"))
+                self.assertEqual(restored["Scheme Source"], (True, winreg.REG_DWORD, 2))
+                self.assertEqual(restored["Arrow"], (True, winreg.REG_EXPAND_SZ, "%SystemRoot%\\cursors\\aero_arrow.cur"))
+                self.assertEqual(restored["Wait"][0], False)
+
+                # Test rollback on failure with invalid -RootDir
+                empty_root = Path(tmp_local) / "empty_root"
+                empty_root.mkdir()
+                fail_install = _run_ps1(
+                    ROOT_PS1,
+                    [
+                        "-Action", "Install",
+                        "-Theme", "Soft-Companion-Light",
+                        "-RootDir", str(empty_root),
+                        "-RegistryPath", test_subkey,
+                        "-SkipReload",
+                    ],
+                    env_ovr,
+                )
+                self.assertNotEqual(fail_install.returncode, 0)
+                self.assertFalse(snap_file.exists(), "Failed install should not leave snapshot behind")
+                after_fail = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                self.assertEqual(after_fail, restored)
+        finally:
+            _delete_hkcu_tree(test_subkey)
+
+    def test_isolated_menu_two_level_size_selection_and_restore(self) -> None:
+        uid = uuid.uuid4().hex[:12]
+        test_subkey = f"Software\\StardustNekoPointersMenu_{uid}"
+        test_acc_subkey = f"Software\\StardustNekoPointersAcc_{uid}"
+        try:
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_SET_VALUE
+            ) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Menu Original Scheme")
+                winreg.SetValueEx(k, "Scheme Source", 0, winreg.REG_DWORD, 2)
+                winreg.SetValueEx(k, "CursorBaseSize", 0, winreg.REG_DWORD, 32)
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, test_acc_subkey, 0, winreg.KEY_SET_VALUE
+            ) as ak:
+                winreg.SetValueEx(ak, "CursorSize", 0, winreg.REG_DWORD, 1)
+
+            with tempfile.TemporaryDirectory() as tmp_local:
+                env_ovr = {"LOCALAPPDATA": tmp_local}
+                snap_file = Path(tmp_local) / "Stardust-Neko-Pointers" / "previous-pointers.clixml"
+
+                # 1. Cancel in Level-2 size menu ("1\n0\n\n") must leave registry & snapshot untouched
+                cancel_res = _run_ps1(
+                    ROOT_PS1,
+                    [
+                        "-Action", "Menu",
+                        "-RegistryPath", test_subkey,
+                        "-AccessibilityRegistryPath", test_acc_subkey,
+                        "-SkipReload",
+                    ],
+                    env_ovr,
+                    stdin_text="1\n0\n\n",
+                )
+                self.assertEqual(cancel_res.returncode, 0, f"Menu cancel failed:\n{cancel_res.stdout}\n{cancel_res.stderr}")
+                self.assertFalse(snap_file.exists(), "Cancel in size menu should not create snapshot")
+                after_cancel = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                self.assertEqual(after_cancel[""][2], "Menu Original Scheme")
+                self.assertEqual(after_cancel["CursorBaseSize"][2], 32)
+                after_cancel_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
+                self.assertEqual(after_cancel_acc["CursorSize"][2], 1)
+
+                # 2. Choose theme [1] Soft-Companion-Light -> size [2] 48px Medium ("1\n2\n\n")
+                apply_res = _run_ps1(
+                    ROOT_PS1,
+                    [
+                        "-Action", "Menu",
+                        "-RegistryPath", test_subkey,
+                        "-AccessibilityRegistryPath", test_acc_subkey,
+                        "-SkipReload",
+                    ],
+                    env_ovr,
+                    stdin_text="1\n2\n\n",
+                )
+                self.assertEqual(apply_res.returncode, 0, f"Menu install failed:\n{apply_res.stdout}\n{apply_res.stderr}")
+                self.assertTrue(snap_file.is_file(), "Snapshot missing after menu install")
+                after_apply = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                self.assertEqual(after_apply[""][2], SCHEME_NAMES["Soft-Companion-Light"])
+                self.assertEqual(after_apply["CursorBaseSize"][2], 48)
+                after_apply_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
+                self.assertEqual(after_apply_acc["CursorSize"][2], 2)
+
+                # 3. Restore via menu [5] puts both theme and size back
+                restore_res = _run_ps1(
+                    ROOT_PS1,
+                    [
+                        "-Action", "Menu",
+                        "-RegistryPath", test_subkey,
+                        "-AccessibilityRegistryPath", test_acc_subkey,
+                        "-SkipReload",
+                    ],
+                    env_ovr,
+                    stdin_text="5\n\n",
+                )
+                self.assertEqual(restore_res.returncode, 0, f"Menu restore failed:\n{restore_res.stdout}\n{restore_res.stderr}")
+                self.assertFalse(snap_file.exists())
+                restored = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                self.assertEqual(restored[""][2], "Menu Original Scheme")
+                self.assertEqual(restored["CursorBaseSize"][2], 32)
+                restored_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
+                self.assertEqual(restored_acc["CursorSize"][2], 1)
+        finally:
+            _delete_hkcu_tree(test_subkey)
+            _delete_hkcu_tree(test_acc_subkey)
+
+    def test_live_round_trip_install_switch_and_restore(self) -> None:
+        live_subkey = r"Control Panel\Cursors"
+        before_cursors = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
+        before_schemes = _snapshot_schemes(live_subkey)
+        try:
+            before_acc = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
+        except FileNotFoundError:
+            before_acc = {"CursorSize": (False, None, None)}
+        before_live_size = _query_win32_cursor_size()
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp_local:
+                env_ovr = {"LOCALAPPDATA": tmp_local}
+                install_base = Path(tmp_local) / "Stardust-Neko-Pointers"
+                snap_file = install_base / "previous-pointers.clixml"
+
+                # 1. Install Soft-Companion-Light with Medium (48px)
+                res1 = _run_ps1(
+                    ROOT_PS1,
+                    ["-Action", "Install", "-Theme", "Soft-Companion-Light", "-Size", "Medium"],
+                    env_ovr,
+                )
+                self.assertEqual(
+                    res1.returncode,
+                    0,
+                    f"Live Install Soft-Companion-Light failed:\nSTDOUT:\n{res1.stdout}\nSTDERR:\n{res1.stderr}",
+                )
+                self.assertTrue(snap_file.is_file(), "previous-pointers.clixml not created")
+                snap_bytes_initial = snap_file.read_bytes()
+
+                schemes_after = _snapshot_schemes(live_subkey)
+                for theme_key, scheme_name in SCHEME_NAMES.items():
+                    self.assertTrue(
+                        schemes_after[scheme_name][0],
+                        f"Scheme {scheme_name} not registered in HKCU\\Control Panel\\Cursors\\Schemes",
+                    )
+                    scheme_entries = str(schemes_after[scheme_name][2]).split(",")
+                    self.assertEqual(len(scheme_entries), 17)
+                    for p_str in scheme_entries:
+                        self.assertTrue(
+                            Path(p_str).is_file(),
+                            f"Scheme {scheme_name} references missing file: {p_str}",
+                        )
+
+                active1 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
+                self.assertEqual(active1[""][2], SCHEME_NAMES["Soft-Companion-Light"])
+                self.assertEqual(active1["Scheme Source"][2], 1)
+                self.assertEqual(active1["CursorBaseSize"][2], 48)
+                acc1 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
+                self.assertEqual(acc1["CursorSize"][2], 2)
+                self.assertEqual(_query_win32_cursor_size(), 48)
+                for role in CANONICAL_ROLES:
+                    p = Path(str(active1[role][2]))
+                    self.assertTrue(p.is_file(), f"Active {role} pointer missing: {p}")
+                    self.assertIn("Soft-Companion-Light", str(p))
+
+                # 2. Switch to Pure-Sparkle-Dark with Large (64px); pre-install snapshot must NOT be overwritten
+                res2 = _run_ps1(
+                    ROOT_PS1,
+                    ["-Action", "Install", "-Theme", "Pure-Sparkle-Dark", "-Size", "Large"],
+                    env_ovr,
+                )
+                self.assertEqual(
+                    res2.returncode,
+                    0,
+                    f"Live Install Pure-Sparkle-Dark failed:\nSTDOUT:\n{res2.stdout}\nSTDERR:\n{res2.stderr}",
+                )
+                self.assertEqual(
+                    snap_file.read_bytes(),
+                    snap_bytes_initial,
+                    "previous-pointers.clixml was overwritten when switching themes!",
+                )
+
+                active2 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
+                self.assertEqual(active2[""][2], SCHEME_NAMES["Pure-Sparkle-Dark"])
+                self.assertEqual(active2["Scheme Source"][2], 1)
+                self.assertEqual(active2["CursorBaseSize"][2], 64)
+                acc2 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
+                self.assertEqual(acc2["CursorSize"][2], 3)
+                self.assertEqual(_query_win32_cursor_size(), 64)
+                for role in CANONICAL_ROLES:
+                    p = Path(str(active2[role][2]))
+                    self.assertTrue(p.is_file(), f"Active {role} pointer missing: {p}")
+                    self.assertIn("Pure-Sparkle-Dark", str(p))
+
+                # 3. Restore original operator pointers and size
+                res3 = _run_ps1(ROOT_PS1, ["-Action", "Restore"], env_ovr)
+                self.assertEqual(
+                    res3.returncode,
+                    0,
+                    f"Live Restore failed:\nSTDOUT:\n{res3.stdout}\nSTDERR:\n{res3.stderr}",
+                )
+                self.assertFalse(
+                    snap_file.exists(),
+                    "previous-pointers.clixml should be removed after Restore",
+                )
+
+                after_restore = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
+                self.assertEqual(
+                    after_restore,
+                    before_cursors,
+                    "Restored HKCU\\Control Panel\\Cursors does not match pre-install snapshot",
+                )
+                after_restore_acc = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
+                self.assertEqual(after_restore_acc, before_acc)
+                self.assertEqual(_query_win32_cursor_size(), before_live_size)
+        finally:
+            # Unconditional safety guard restoring the operator's exact original registry & live size state
+            _restore_hkcu_values(f"{live_subkey}\\Schemes", before_schemes)
+            _restore_hkcu_values(live_subkey, before_cursors)
+            _restore_hkcu_values(ACCESSIBILITY_SUBKEY, before_acc)
+            _set_win32_cursor_size(before_live_size)
+            _reload_win32_cursors()
+
+
+if __name__ == "__main__":
+    unittest.main()

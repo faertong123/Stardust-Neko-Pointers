@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stardust-neko-pointers"
+version = "1.0.0"
+description = "Procedural SDF vector and animation engine generating four 17-role Windows HD cursor themes (Soft-Companion & Pure-Sparkle, Light & Dark)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = [
+    "Pillow>=10.0",
+    "numpy>=1.26",
+]
+
+[tool.setuptools.packages.find]
+include = ["engine*"]

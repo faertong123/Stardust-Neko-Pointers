@@ -1,0 +1,80 @@
+# Stardust-Neko-Pointers
+
+原创紫发异色瞳星尘猫灵（哈基米 / 小Gem）主题高清 Windows 鼠标指针套件。基于程序化 SDF 矢量渲染引擎 + 精绘圆润头像，提供 **浅色 / 深色 × 伴侣 / 纯星芒** 共 **4 套完整 17 角色**指针，以及免管理员中文一键安装 / 切大小 / 无损还原工具。
+
+## 快速下载与安装（普通用户推荐）
+
+前往 [Releases 页面](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载：
+
+- **全套合集（推荐）**：`Stardust-Neko-Pointers-v1.0.0-All-Themes.zip`（含全部 4 套主题，可随时切换）
+- **单套独立包**：`Stardust-Neko-v1.0.0-<主题名>.zip`
+
+安装步骤：
+1. 将压缩包**完整解压**到任意目录。
+2. 双击根目录下的 `Install.cmd`（纯 ASCII 启动器 + UTF-8 BOM PowerShell 中文菜单，不乱码）。
+3. **一级菜单**选择编号 `1–4` 安装任意主题。
+4. **二级菜单**选择指针大小：`[1] 32px 标准`、`[2] 48px 中号（推荐看清小Gem头像）`、`[3] 64px 大号`、`[4] 保持当前大小`。命令行也可直接传入 `-Size Small|Medium|Large`。
+5. 首次安装会自动把原系统指针与原大小快照备份至 `%LOCALAPPDATA%\Stardust-Neko-Pointers\previous-pointers.clixml`。
+6. 随时重新双击 `Install.cmd` 选择 `5`（单套包选 `2`）即可一键无损还原（含原指针与原大小），也可在「鼠标属性 → 指针」中切换已注册的 4 套方案。
+
+## 效果预览
+
+### Soft-Companion（圆润小Gem头像伴侣版）
+
+| 浅色（Light） | 深色（Dark） |
+| --- | --- |
+| ![Soft-Companion-Light](themes/Soft-Companion-Light/Preview.png) | ![Soft-Companion-Dark](themes/Soft-Companion-Dark/Preview.png) |
+
+### Pure-Sparkle（纯净弧边 Gemini 四芒星版）
+
+| 浅色（Light） | 深色（Dark） |
+| --- | --- |
+| ![Pure-Sparkle-Light](themes/Pure-Sparkle-Light/Preview.png) | ![Pure-Sparkle-Dark](themes/Pure-Sparkle-Dark/Preview.png) |
+
+### 动效预览
+
+| Soft-Companion-Light | Pure-Sparkle-Light |
+| --- | --- |
+| ![Soft-Companion-Light Normal Loop](themes/Soft-Companion-Light/Normal-Loop.gif) | ![Pure-Sparkle-Light Normal Loop](themes/Pure-Sparkle-Light/Normal-Loop.gif) |
+| ![Soft-Companion-Light Loading Roles](themes/Soft-Companion-Light/Loading-Roles.gif) | ![Pure-Sparkle-Light Loading Roles](themes/Pure-Sparkle-Light/Loading-Roles.gif) |
+
+<details>
+<summary>展开查看全部 4 套主题的 17 角色总览图（Windows-Roles.png）</summary>
+
+- **Soft-Companion-Light**
+  ![Soft-Companion-Light Roles](themes/Soft-Companion-Light/Windows-Roles.png)
+- **Soft-Companion-Dark**
+  ![Soft-Companion-Dark Roles](themes/Soft-Companion-Dark/Windows-Roles.png)
+- **Pure-Sparkle-Light**
+  ![Pure-Sparkle-Light Roles](themes/Pure-Sparkle-Light/Windows-Roles.png)
+- **Pure-Sparkle-Dark**
+  ![Pure-Sparkle-Dark Roles](themes/Pure-Sparkle-Dark/Windows-Roles.png)
+
+</details>
+
+## 4 套主题一览（每套含完整 17 个 Windows 角色）
+
+| 主题目录 | 配色 | 伴侣形态 | 动态角色 (`.ani`) | 静态角色 (`.cur`) |
+| --- | --- | --- | --- | --- |
+| `themes/Soft-Companion-Light` | 瓷白浅色 + 深紫柔边 | 圆润小Gem头像（正常/眨眼/哈气） | 6 个：`Arrow`, `Help`, `AppStarting`, `Wait`, `No`, `Hand` | 11 个（精确定位/缩放类保持稳重静止） |
+| `themes/Soft-Companion-Dark` | 深空紫黑 + 珠光紫白边 | 圆润小Gem头像（正常/眨眼/哈气） | 6 个：`Arrow`, `Help`, `AppStarting`, `Wait`, `No`, `Hand` | 11 个 |
+| `themes/Pure-Sparkle-Light` | 瓷白浅色 + 深紫柔边 | 纯净弧边 Gemini 四芒星 + 暖金伴星 | 4 个：`Arrow`, `AppStarting`, `Wait`, `Hand` | 13 个 |
+| `themes/Pure-Sparkle-Dark` | 深空紫黑 + 珠光紫白边 | 纯净弧边 Gemini 四芒星 + 暖金伴星 | 4 个：`Arrow`, `AppStarting`, `Wait`, `Hand` | 13 个 |
+
+## 动效与高清封装原则
+
+- **主指针 `Arrow`**：箭头本体 100% 稳重不动。`Soft-Companion` 每隔约 1.5s 轻柔眨眼 + 轻微弹簧呼吸；`Pure-Sparkle` 只有右侧伴星柔和呼吸微光与轻转。
+- **反馈与等待态 (`AppStarting` / `Wait` / `Hand` / `Help` / `No`)**：丝滑 30 FPS 弧边 Gemini 星芒流光拖尾、旋涡、链接小跳/微闪烁、好奇歪头与可爱小哈气。
+- **精密操作态 (`Crosshair` / `IBeam` / `Size*` / `NWPen` / `Pin` / `Person` / `UpArrow`)**：保持高清静态，避免写代码、选文本、拖窗口时分心抖动。
+- **轻量化封装**：所有 `.ani` 使用 RIFF `ACON` 的 `seq + rate` 静止帧复用；静态 `.cur` 内嵌 `32 / 48 / 64 / 96 / 128 px`（`.ani` 内嵌 `32 / 48 / 64 / 96 px`）。
+
+## 本地重新构建与测试
+
+```powershell
+python scripts/build_themes.py
+python -m unittest discover -s tests -v
+```
+
+## License
+
+[MIT](LICENSE)
