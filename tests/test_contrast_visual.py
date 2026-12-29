@@ -388,7 +388,7 @@ class TestContrastAndVisualQuality(unittest.TestCase):
 
     def test_preview_artifacts_exist_and_are_valid(self) -> None:
         required_previews = {
-            t: ["Preview.png", "Windows-Roles.png", "Loading-Roles.gif", "Normal-Loop.gif"]
+            t: ["Preview.png", "Windows-Roles.png", "Animated-Roles.gif", "Loading-Roles.gif", "Normal-Loop.gif"]
             for t in THEME_NAMES
         }
         try:

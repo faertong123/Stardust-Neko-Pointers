@@ -220,10 +220,115 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict) -> Path:
     return out_path
 
 
-def _save_gif(frames: Iterable[Image.Image], durations_ms: list[int], out_path: Path) -> Path:
+def _save_gif(frames: Iterable[Image.Image], durations_ms: list[int], out_path: Path, *, optimize: bool = False) -> Path:
     rgb_frames = [f.convert("RGB") for f in frames]
-    rgb_frames[0].save(out_path, format="GIF", save_all=True, append_images=rgb_frames[1:], duration=durations_ms, loop=0, optimize=False)
+    rgb_frames[0].save(out_path, format="GIF", save_all=True, append_images=rgb_frames[1:], duration=durations_ms, loop=0, optimize=optimize)
     return out_path
+
+
+_SOFT_MOTION_LABELS: dict[str, str] = {
+    "Arrow": "眨眼呼吸",
+    "Help": "好奇歪头",
+    "AppStarting": "后台流光",
+    "Wait": "繁忙旋涡",
+    "Hand": "链接轻弹",
+    "No": "禁止哈气",
+}
+
+_PURE_MOTION_LABELS: dict[str, str] = {
+    "Arrow": "星光呼吸",
+    "AppStarting": "后台流光",
+    "Wait": "繁忙旋涡",
+    "Hand": "星芒轻闪",
+}
+
+_MOTION_PHASE_OFFSETS_MS: dict[str, float] = {
+    "Arrow": 1050.0,
+    "Help": 700.0,
+    "Hand": 500.0,
+    "No": 450.0,
+    "AppStarting": 0.0,
+    "Wait": 0.0,
+}
+
+
+def _sample_ani_frame_at_ms(ani: AniFile, t_ms: float) -> np.ndarray:
+    step_durs: list[float] = []
+    for step_idx in range(len(ani.seq)):
+        jiffies = ani.rates[step_idx] if step_idx < len(ani.rates) else ani.header.disp_rate
+        step_durs.append(max(1.0, float(jiffies) * 1000.0 / 60.0))
+    total_ms = sum(step_durs)
+    wrapped = t_ms % total_ms
+    acc = 0.0
+    chosen_step = 0
+    for step_idx, dur in enumerate(step_durs):
+        acc += dur
+        if wrapped < acc:
+            chosen_step = step_idx
+            break
+    frame_idx = ani.seq[chosen_step]
+    return _pick_size_rgba(ani.frames[frame_idx], 96)
+
+
+def generate_animated_roles_gif(theme_dir: Path, scheme: dict) -> Path:
+    theme_name = str(scheme["Theme"])
+    family, surface = theme_parts(theme_name)
+    bg_col, ink_main, ink_muted, border_col, card_bg = _theme_chrome(surface)
+    panel_rgb = hex_to_rgb(BG_DARK if surface == "dark" else BG_LIGHT)
+    roles_map = scheme["Roles"]
+
+    ani_roles = [r for r in CANONICAL_ROLES if str(roles_map[r]).endswith(".ani")]
+    label_map = _SOFT_MOTION_LABELS if family == "Soft-Companion" else _PURE_MOTION_LABELS
+    ani_by_role = {r: read_ani(theme_dir / roles_map[r]) for r in ani_roles}
+
+    if len(ani_roles) >= 6:
+        cols, rows = 3, 2
+        w, h = 720, 460
+    else:
+        cols, rows = len(ani_roles), 1
+        w, h = 760, 250
+
+    margin_x, top_y, bottom_pad, gap_x, gap_y = 24, 52, 20, 14, 14
+    card_w = (w - 2 * margin_x - (cols - 1) * gap_x) // cols
+    card_h = (h - top_y - bottom_pad - (rows - 1) * gap_y) // rows
+
+    template = Image.new("RGBA", (w, h), (*bg_col, 255))
+    td = ImageDraw.Draw(template)
+    f_title = _load_font(18, bold=True)
+    f_role = _load_font(15, bold=True)
+    f_desc = _load_font(12, bold=False)
+
+    td.text((margin_x, 16), f"{theme_name} · 全部 {len(ani_roles)} 个动态角色预览", fill=ink_main, font=f_title)
+
+    slots: list[tuple[str, int, int]] = []
+    for idx, role in enumerate(ani_roles):
+        c, r = idx % cols, idx // cols
+        x0 = margin_x + c * (card_w + gap_x)
+        y0 = top_y + r * (card_h + gap_y)
+        x1, y1 = x0 + card_w, y0 + card_h
+        td.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=14, fill=(*card_bg, 255), outline=border_col, width=1)
+        px0, py0, px1, py1 = x0 + 8, y0 + 8, x1 - 8, y1 - 52
+        td.rounded_rectangle([px0, py0, px1 - 1, py1 - 1], radius=10, fill=(*panel_rgb, 255), outline=border_col, width=1)
+        cx = (px0 + px1) // 2
+        cy = (py0 + py1) // 2
+        slots.append((role, cx, cy))
+        td.text((cx, y1 - 34), role, fill=ink_main, font=f_role, anchor="mm")
+        td.text((cx, y1 - 15), label_map.get(role, ""), fill=ink_muted, font=f_desc, anchor="mm")
+
+    n_frames = 50
+    frame_ms = 50
+    gif_frames: list[Image.Image] = []
+    durations: list[int] = [frame_ms] * n_frames
+    for i in range(n_frames):
+        t_ms = float(i * frame_ms)
+        frame_img = template.copy()
+        for role, cx, cy in slots:
+            offset = _MOTION_PHASE_OFFSETS_MS.get(role, 0.0)
+            rgba96 = _sample_ani_frame_at_ms(ani_by_role[role], t_ms + offset)
+            _paste_rgba(frame_img, rgba96, cx, cy, size=96)
+        gif_frames.append(frame_img)
+
+    return _save_gif(gif_frames, durations, theme_dir / "Animated-Roles.gif", optimize=True)
 
 
 def generate_normal_loop_gif(theme_dir: Path, scheme: dict) -> Path | None:
@@ -306,6 +411,7 @@ def generate_theme_previews(theme_dir: str | Path) -> list[Path]:
     created: list[Path] = [
         generate_preview_banner(tdir, scheme),
         generate_windows_roles_sheet(tdir, scheme),
+        generate_animated_roles_gif(tdir, scheme),
         generate_loading_roles_gif(tdir, scheme),
     ]
     normal_gif = generate_normal_loop_gif(tdir, scheme)

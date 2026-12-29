@@ -31,12 +31,31 @@
 | --- | --- |
 | ![Pure-Sparkle-Light](themes/Pure-Sparkle-Light/Preview.png) | ![Pure-Sparkle-Dark](themes/Pure-Sparkle-Dark/Preview.png) |
 
-### 动效预览
+### 完整动效展示
 
-| Soft-Companion-Light | Pure-Sparkle-Light |
+#### Soft-Companion（全部 6 个动态角色：`Arrow` / `Help` / `AppStarting` / `Wait` / `Hand` / `No`）
+
+| 浅色（Light） | 深色（Dark） |
 | --- | --- |
-| ![Soft-Companion-Light Normal Loop](themes/Soft-Companion-Light/Normal-Loop.gif) | ![Pure-Sparkle-Light Normal Loop](themes/Pure-Sparkle-Light/Normal-Loop.gif) |
-| ![Soft-Companion-Light Loading Roles](themes/Soft-Companion-Light/Loading-Roles.gif) | ![Pure-Sparkle-Light Loading Roles](themes/Pure-Sparkle-Light/Loading-Roles.gif) |
+| ![Soft-Companion-Light All Animated Roles](themes/Soft-Companion-Light/Animated-Roles.gif) | ![Soft-Companion-Dark All Animated Roles](themes/Soft-Companion-Dark/Animated-Roles.gif) |
+
+#### Pure-Sparkle（全部 4 个动态角色：`Arrow` / `AppStarting` / `Wait` / `Hand`）
+
+| 浅色（Light） | 深色（Dark） |
+| --- | --- |
+| ![Pure-Sparkle-Light All Animated Roles](themes/Pure-Sparkle-Light/Animated-Roles.gif) | ![Pure-Sparkle-Dark All Animated Roles](themes/Pure-Sparkle-Dark/Animated-Roles.gif) |
+
+<details>
+<summary>展开查看黑白双背景对比动效（Normal-Loop & Loading-Roles）</summary>
+
+| 主题 | 主指针循环 (`Arrow`) | 加载组合 (`AppStarting` & `Wait`) |
+| --- | --- | --- |
+| Soft-Companion-Light | ![Soft-Companion-Light Normal Loop](themes/Soft-Companion-Light/Normal-Loop.gif) | ![Soft-Companion-Light Loading Roles](themes/Soft-Companion-Light/Loading-Roles.gif) |
+| Soft-Companion-Dark | ![Soft-Companion-Dark Normal Loop](themes/Soft-Companion-Dark/Normal-Loop.gif) | ![Soft-Companion-Dark Loading Roles](themes/Soft-Companion-Dark/Loading-Roles.gif) |
+| Pure-Sparkle-Light | ![Pure-Sparkle-Light Normal Loop](themes/Pure-Sparkle-Light/Normal-Loop.gif) | ![Pure-Sparkle-Light Loading Roles](themes/Pure-Sparkle-Light/Loading-Roles.gif) |
+| Pure-Sparkle-Dark | ![Pure-Sparkle-Dark Normal Loop](themes/Pure-Sparkle-Dark/Normal-Loop.gif) | ![Pure-Sparkle-Dark Loading Roles](themes/Pure-Sparkle-Dark/Loading-Roles.gif) |
+
+</details>
 
 <details>
 <summary>展开查看全部 4 套主题的 17 角色总览图（Windows-Roles.png）</summary>
