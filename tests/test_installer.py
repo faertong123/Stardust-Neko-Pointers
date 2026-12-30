@@ -441,7 +441,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 self.assertTrue(snap_file.is_file(), "Snapshot missing after menu install")
                 after_apply = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
                 self.assertEqual(after_apply[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
-                self.assertIn("v2.1-60fps", str(after_apply["Arrow"][2]))
+                self.assertIn("v3.0-60fps", str(after_apply["Arrow"][2]))
                 self.assertEqual(after_apply["CursorBaseSize"][2], 48)
                 after_apply_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
                 self.assertEqual(after_apply_acc["CursorSize"][2], 2)
@@ -522,7 +522,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
 
                 active1 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
                 self.assertEqual(active1[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
-                self.assertIn("v2.1-60fps", str(active1["Arrow"][2]))
+                self.assertIn("v3.0-60fps", str(active1["Arrow"][2]))
                 self.assertEqual(active1["Scheme Source"][2], 1)
                 self.assertEqual(active1["CursorBaseSize"][2], 48)
                 acc1 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])
@@ -553,7 +553,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
 
                 active2 = _snapshot_hkcu_values(live_subkey, TRACKED_VALUES)
                 self.assertEqual(active2[""][2], SCHEME_NAMES["Pure-Sparkle-Dark"])
-                self.assertIn("v2.1-30fps", str(active2["Arrow"][2]))
+                self.assertIn("v3.0-30fps", str(active2["Arrow"][2]))
                 self.assertEqual(active2["Scheme Source"][2], 1)
                 self.assertEqual(active2["CursorBaseSize"][2], 64)
                 acc2 = _snapshot_hkcu_values(ACCESSIBILITY_SUBKEY, ["CursorSize"])

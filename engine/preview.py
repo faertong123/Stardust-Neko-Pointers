@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from engine.binary_io import AniFile, CurFile, read_ani, read_cur
 from engine.palette import BG_DARK, BG_LIGHT, get_surface_palette, hex_to_rgb
-from engine.roles import CANONICAL_ROLES, ROLE_LABELS, theme_parts
+from engine.roles import CANONICAL_ROLES, EXTENDED_ROLES, ROLE_LABELS, ROLE_LABELS_CN, theme_parts
 
 _FONT_REGULAR = Path(r"C:\Windows\Fonts\msyh.ttc")
 _FONT_BOLD = Path(r"C:\Windows\Fonts\msyhbd.ttc")
@@ -105,10 +105,10 @@ def generate_preview_banner(theme_dir: Path, scheme: dict, *, out_dir: Path | No
     f_label = _load_font(16, bold=True)
     f_role = _load_font(13, bold=False)
 
-    draw.text((56, 38), f"Stardust Neko v2 / {theme_name}", fill=ink_main, font=f_title)
-    desc_cn = "圆润小Gem头像伴侣版 · 6动态 + 11静态" if family == "Soft-Companion" else "纯净弧边 Gemini 四芒星版 · 4动态 + 13静态"
+    draw.text((56, 38), f"Stardust Neko v3 / {theme_name}", fill=ink_main, font=f_title)
+    desc_cn = "圆润小Gem头像伴侣版 · 32枚全动态 60 FPS" if family == "Soft-Companion" else "纯净弧边 Gemini 四芒星版 · 32枚全动态 60 FPS"
     mode_cn = "深空紫黑主题" if surface == "dark" else "瓷白浅色主题"
-    draw.text((58, 96), f"{mode_cn}  ·  {desc_cn}  ·  17个 Windows 高清角色", fill=ink_muted, font=f_sub)
+    draw.text((58, 96), f"{mode_cn}  ·  {desc_cn}  ·  17 系统 + 15 Windhawk 扩展", fill=ink_muted, font=f_sub)
 
     swatches = (sp.fill_start, sp.rim, sp.sparkle_c0, sp.sparkle_c1, sp.sparkle_c2, sp.gold_c0, sp.no_c0)
     sx = w - 56 - len(swatches) * 34
@@ -134,7 +134,7 @@ def generate_preview_banner(theme_dir: Path, scheme: dict, *, out_dir: Path | No
             draw.text((cx, cy + 78), role, fill=txt_main, font=f_label, anchor="mm")
             draw.text((cx, cy + 100), ROLE_LABELS[role], fill=txt_sub, font=f_role, anchor="mm")
 
-    draw.text((58, h - 54), "多分辨率 32/48/64/96/128 px  ·  独立 60 FPS / 30 FPS 双版  ·  WCAG >= 4.5 & APCA >= 60", fill=ink_muted, font=f_sub)
+    draw.text((58, h - 54), "全 32 枚连续丝滑动态 (.ani)  ·  32/48/64/96 px 多分辨率  ·  主力 60 FPS（另附 30 FPS）", fill=ink_muted, font=f_sub)
     dest = out_dir if out_dir is not None else theme_dir
     dest.mkdir(parents=True, exist_ok=True)
     out_path = dest / "Preview.png"
@@ -146,8 +146,10 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict, *, out_dir: Path
     theme_name = str(scheme["Theme"])
     family, surface = theme_parts(theme_name)
     roles_map = scheme["Roles"]
+    ext_map = scheme.get("ExtendedRoles", {})
+    fps_val = int(scheme.get("Fps", 60))
 
-    w, h = 1680, 900
+    w, h = 1680, 1620 if ext_map else 900
     bg_color, ink_main, ink_muted, border_col, card_bg = _theme_chrome(surface)
     light_rgb = hex_to_rgb(BG_LIGHT)
     dark_rgb = hex_to_rgb(BG_DARK)
@@ -156,67 +158,75 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict, *, out_dir: Path
     draw = ImageDraw.Draw(img)
     f_title = _load_font(36, bold=True)
     f_sub = _load_font(17, bold=False)
+    f_sec = _load_font(20, bold=True)
     f_role = _load_font(16, bold=True)
     f_desc = _load_font(13, bold=False)
     f_tag = _load_font(12, bold=True)
 
-    n_ani = sum(1 for v in roles_map.values() if v.endswith(".ani"))
-    n_cur = len(roles_map) - n_ani
-    draw.text((48, 30), f"Stardust Neko v2 / {theme_name}", fill=ink_main, font=f_title)
-    draw.text((50, 84), f"17个标准 Windows 角色  ·  左 #FFFFFF / 右 #111111  ·  64px  ·  {n_ani} 动态 (.ani) + {n_cur} 静态 (.cur)", fill=ink_muted, font=f_sub)
+    total_roles = len(roles_map) + len(ext_map)
+    draw.text((48, 28), f"Stardust Neko v3 / {theme_name}", fill=ink_main, font=f_title)
+    draw.text((50, 80), f"{total_roles} 枚全动态 (.ani) · {fps_val} FPS 连续丝滑 · 左 #FFFFFF / 右 #111111 · 64px", fill=ink_muted, font=f_sub)
 
-    cols, gap_x, gap_y, margin_x, start_y = 6, 18, 18, 48, 134
-    card_w = (w - 2 * margin_x - (cols - 1) * gap_x) // cols
-    card_h = 228
-
-    for idx, role in enumerate(CANONICAL_ROLES):
-        col, row = idx % cols, idx // cols
-        x0 = margin_x + col * (card_w + gap_x)
-        y0 = start_y + row * (card_h + gap_y)
+    def _draw_card(x0: int, y0: int, card_w: int, card_h: int, role: str, rel_path: str, is_ext: bool) -> None:
         x1, y1 = x0 + card_w, y0 + card_h
-        is_ani = str(roles_map[role]).endswith(".ani")
-
         draw.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=16, fill=(*card_bg, 255), outline=border_col, width=1)
-        split_box = (x0 + 8, y0 + 8, x1 - 8, y0 + 158)
+        split_box = (x0 + 8, y0 + 8, x1 - 8, y0 + 148)
         _draw_rounded_split_box(img, split_box, 12, light_rgb, dark_rgb, border_col)
-
-        rgba64 = _load_role_preview_rgba(theme_dir, roles_map[role], 64)
+        rgba64 = _load_role_preview_rgba(theme_dir, rel_path, 64)
         sw = (split_box[2] - split_box[0]) // 2
         cy = (split_box[1] + split_box[3]) // 2
         _paste_rgba(img, rgba64, split_box[0] + sw // 2, cy, size=64)
         _paste_rgba(img, rgba64, split_box[0] + sw + sw // 2, cy, size=64)
+        draw.text((x0 + 14, y0 + 160), role, fill=ink_main, font=f_role)
+        lbl_cn = ROLE_LABELS_CN.get(role, ROLE_LABELS.get(role, role))
+        draw.text((x0 + 14, y0 + 186), lbl_cn, fill=ink_muted, font=f_desc)
+        badge_txt = "EXT" if is_ext else "ANI"
+        badge_bg = (40, 152, 224, 42) if (is_ext and surface == "dark") else ((40, 132, 210, 28) if is_ext else ((123, 100, 255, 42) if surface == "dark" else (123, 100, 255, 28)))
+        badge_fg = (126, 220, 255) if (is_ext and surface == "dark") else ((32, 104, 196) if is_ext else ((186, 168, 255) if surface == "dark" else (102, 74, 224)))
+        ImageDraw.Draw(img, "RGBA").rounded_rectangle([x1 - 54, y0 + 161, x1 - 14, y0 + 182], radius=6, fill=badge_bg)
+        draw.text((x1 - 34, y0 + 171), badge_txt, fill=badge_fg, font=f_tag, anchor="mm")
 
-        draw.text((x0 + 14, y0 + 170), role, fill=ink_main, font=f_role)
-        draw.text((x0 + 14, y0 + 196), ROLE_LABELS[role], fill=ink_muted, font=f_desc)
-        badge_txt = "ANI" if is_ani else "CUR"
-        badge_bg = (123, 100, 255, 42) if (is_ani and surface == "dark") else ((123, 100, 255, 28) if is_ani else (130, 122, 150, 32))
-        badge_fg = (186, 168, 255) if (is_ani and surface == "dark") else ((102, 74, 224) if is_ani else ink_muted)
-        badge_draw = ImageDraw.Draw(img, "RGBA")
-        badge_draw.rounded_rectangle([x1 - 54, y0 + 171, x1 - 14, y0 + 192], radius=6, fill=badge_bg)
-        draw.text((x1 - 34, y0 + 181), badge_txt, fill=badge_fg, font=f_tag, anchor="mm")
+    draw.text((48, 122), "Windows 原生 17 角色（免管理员直装）", fill=ink_main, font=f_sec)
+    cols, gap_x, gap_y, margin_x, start_y = 6, 18, 16, 48, 158
+    card_w = (w - 2 * margin_x - (cols - 1) * gap_x) // cols
+    card_h = 216
+    for idx, role in enumerate(CANONICAL_ROLES):
+        col, row = idx % cols, idx // cols
+        _draw_card(margin_x + col * (card_w + gap_x), start_y + row * (card_h + gap_y), card_w, card_h, role, roles_map[role], False)
 
-    # 18th summary card
     idx = 17
     col, row = idx % cols, idx // cols
     x0 = margin_x + col * (card_w + gap_x)
     y0 = start_y + row * (card_h + gap_y)
     x1, y1 = x0 + card_w, y0 + card_h
     draw.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=16, fill=(43, 29, 72, 255), outline=(126, 87, 214, 255), width=2)
-    draw.text((x0 + 18, y0 + 20), "SPEC SUMMARY", fill=(95, 228, 255), font=f_tag)
+    draw.text((x0 + 18, y0 + 20), "V3.0.0 SPEC", fill=(95, 228, 255), font=f_tag)
     lines = (
         f"Theme: {family}",
         f"Surface: {surface.title()}",
-        f"Roles: {n_ani} ANI / {n_cur} CUR",
-        "CUR: 32,48,64,96,128 px",
-        "ANI: 32,48,64,96 px",
-        "Motion: 30 & 60 FPS",
-        "Finish: Fluent + Shadow",
-        "Contrast: WCAG & APCA",
+        f"Total: {total_roles} Full ANI",
+        "Native: 17 Windows",
+        f"Extended: {len(ext_map)} Windhawk",
+        f"Rate: {fps_val} FPS Smooth",
+        "Zero Frozen Holds",
+        "Sizes: 32/48/64/96 px",
     )
     ly = y0 + 46
     for line in lines:
         draw.text((x0 + 18, ly), line, fill=(244, 240, 255), font=f_desc)
-        ly += 21
+        ly += 20
+
+    if ext_map:
+        sec2_y = start_y + 3 * (card_h + gap_y) + 26
+        draw.text((48, sec2_y), "Windhawk 扩展 15 角色（Chrome / Edge / VS Code / Electron 全接管）", fill=ink_main, font=f_sec)
+        e_cols, e_gap_x, e_gap_y = 5, 18, 16
+        e_card_w = (w - 2 * margin_x - (e_cols - 1) * e_gap_x) // e_cols
+        e_start_y = sec2_y + 38
+        for idx, role in enumerate(EXTENDED_ROLES):
+            if role not in ext_map:
+                continue
+            col, row = idx % e_cols, idx // e_cols
+            _draw_card(margin_x + col * (e_card_w + e_gap_x), e_start_y + row * (card_h + e_gap_y), e_card_w, card_h, role, ext_map[role], True)
 
     dest = out_dir if out_dir is not None else theme_dir
     dest.mkdir(parents=True, exist_ok=True)

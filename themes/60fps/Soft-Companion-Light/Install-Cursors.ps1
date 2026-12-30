@@ -11,6 +11,9 @@
     [ValidateSet('', 'Small', 'Medium', 'Large', '1', '2', '3', '32', '48', '64')]
     [string]$Size = '',
 
+    [ValidateSet('Basic17', 'Full32')]
+    [string]$Mode = 'Basic17',
+
     [string]$RootDir = $PSScriptRoot,
 
     [string]$RegistryPath = 'Control Panel\Cursors',
@@ -59,7 +62,12 @@ $roles = @(
 )
 $coreTracked = @('', 'Scheme Source') + $roles
 $tracked = @('', 'Scheme Source', 'CursorBaseSize') + $roles
-$relPathPattern = '^(Normal-Still\.cur|(Motions|Shapes)/[a-z0-9-]+\.(ani|cur))$'
+$relPathPattern = '^(Normal-Still\.cur|(Motions|Shapes|Extended)/[a-z0-9-]+\.(ani|cur))$'
+$extendedRoles = @(
+    'PanCenter', 'PanUp', 'PanDown', 'PanLeft', 'PanRight',
+    'Grab', 'Grabbing', 'ZoomIn', 'ZoomOut', 'Copy', 'Alias',
+    'ColResize', 'RowResize', 'Cell', 'VerticalText'
+)
 
 $localAppData = $env:LOCALAPPDATA
 if ([string]::IsNullOrWhiteSpace($localAppData)) {
@@ -69,7 +77,7 @@ $installRoot = Join-Path $localAppData 'Stardust-Neko-Pointers'
 $snapshotPath = Join-Path $installRoot 'previous-pointers.clixml'
 
 function Get-AssetsRoot([int]$FpsValue) {
-    return (Join-Path $installRoot "v2.1-${FpsValue}fps")
+    return (Join-Path $installRoot "v3.0-${FpsValue}fps")
 }
 
 function Get-SchemeDisplayName([string]$ThemeName, [int]$FpsValue) {
@@ -174,6 +182,24 @@ function Test-ThemePackage([string]$ExpectedTheme, [string]$ThemeDir) {
         $diskPath = Join-Path $ThemeDir ($relPath -replace '/', '\')
         if (-not (Test-Path -LiteralPath $diskPath -PathType Leaf)) {
             throw "Missing cursor file for '$role': $diskPath"
+        }
+    }
+
+    $extProp = $manifest.PSObject.Properties['ExtendedRoles']
+    if ($extProp -and $extProp.Value) {
+        $extProvided = @($extProp.Value.PSObject.Properties.Name)
+        if ($extProvided.Count -ne $extendedRoles.Count -or (Compare-Object $extendedRoles $extProvided -CaseSensitive)) {
+            throw "Invalid ExtendedRoles list in $ThemeDir\Scheme.json"
+        }
+        foreach ($erole in $extendedRoles) {
+            $erel = [string]$extProp.Value.$erole
+            if ($erel -cnotmatch $relPathPattern) {
+                throw "Invalid extended cursor path for '$erole' in ${ThemeDir}\Scheme.json: $erel"
+            }
+            $edisk = Join-Path $ThemeDir ($erel -replace '/', '\')
+            if (-not (Test-Path -LiteralPath $edisk -PathType Leaf)) {
+                throw "Missing extended cursor file for '$erole': $edisk"
+            }
         }
     }
 
@@ -450,7 +476,7 @@ function Copy-ThemeAssets($Package, [string]$DestThemeDir) {
             Copy-Item -LiteralPath $srcFile -Destination $DestThemeDir -Force
         }
     }
-    foreach ($subDir in @('Motions', 'Shapes')) {
+    foreach ($subDir in @('Motions', 'Shapes', 'Extended')) {
         $srcSub = Join-Path $Package.Source $subDir
         if (Test-Path -LiteralPath $srcSub -PathType Container) {
             $dstSub = Join-Path $DestThemeDir $subDir
@@ -580,6 +606,8 @@ function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedFps = ''
         $appliedSizeText = if ($null -ne $sizeSpec) { $sizeSpec.Label } else { '保持原大小' }
         return [pscustomobject]@{
             ActiveScheme = $activeEntry.SchemeName
+            ActiveTheme  = $activeEntry.Theme
+            DestDir      = $activeEntry.DestDir
             AppliedFps   = "${fpsValue} FPS"
             Registered   = $registeredText
             AppliedSize  = $appliedSizeText
@@ -687,6 +715,43 @@ function Invoke-CursorRestore {
     }
 }
 
+function Find-WindhawkScript {
+    foreach ($candidate in @(
+        (Join-Path $RootDir 'windhawk\Install-WindhawkMod.ps1'),
+        (Join-Path (Split-Path $RootDir -Parent) 'windhawk\Install-WindhawkMod.ps1')
+    )) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Read-MenuCoverageChoice {
+    Write-Host '  请选择覆盖范围：' -ForegroundColor White
+    Write-Host '  [1] 完整 32 件套（17 系统 + 15 浏览器/Electron 扩展 · 自动配置 Windhawk）' -ForegroundColor Cyan
+    Write-Host '  [2] 仅基础 17 件套（免管理员权限、零第三方依赖）' -ForegroundColor Green
+    Write-Host ''
+    $cov = (Read-Host '  请输入编号 [1-2，回车默认 2]').Trim()
+    Write-Host ''
+    if ($cov -eq '1') { return 'Full32' }
+    return 'Basic17'
+}
+
+function Invoke-OptionalWindhawkSetup([string]$DestThemeDir) {
+    $extDir = Join-Path $DestThemeDir 'Extended'
+    if (-not (Test-Path -LiteralPath $extDir -PathType Container)) {
+        Write-Warning "未找到 Extended 目录：$extDir，已跳过扩展 15 枚安装。"
+        return
+    }
+    $whScript = Find-WindhawkScript
+    if (-not $whScript) {
+        Write-Warning '未找到 windhawk\Install-WindhawkMod.ps1，已跳过 Windhawk 配置。'
+        return
+    }
+    & $whScript -Action Install -ExtendedDir $extDir -InstallWindhawkIfMissing
+}
+
 function Read-MenuSizeChoice([string]$ThemeDisplayLabel) {
     $curSize = Get-CurrentCursorBaseSize $RegistryPath
     Write-Host "  已选方案：$ThemeDisplayLabel" -ForegroundColor Cyan
@@ -739,12 +804,12 @@ if ($Action -eq 'Menu') {
 
     Write-Host ''
     Write-Host '  ===================================================================' -ForegroundColor Magenta
-    Write-Host "   Stardust Neko v2（${editionLabel}）现代 Fluent 高清鼠标指针" -ForegroundColor Cyan
-    Write-Host '   免管理员一键安装与还原（支持 32px / 48px / 64px 指针大小）' -ForegroundColor White
+    Write-Host "   Stardust Neko v3（${editionLabel}）32 枚全动态 Fluent 高清鼠标指针" -ForegroundColor Cyan
+    Write-Host '   17 系统原生 + 15 浏览器/Electron 扩展 · 一键安装与无损还原' -ForegroundColor White
     Write-Host '  ===================================================================' -ForegroundColor Magenta
     Write-Host ''
-    Write-Host '  说明：无需管理员权限；首次安装会自动备份你原来的鼠标指针与大小，' -ForegroundColor Gray
-    Write-Host '        并将素材复制到当前用户目录后立即生效，随时可一键无损还原。' -ForegroundColor Gray
+    Write-Host '  说明：基础 17 件套无需管理员权限；完整 32 件套会通过开源 Windhawk' -ForegroundColor Gray
+    Write-Host '        接管 Chrome / Edge / VS Code 等软件的抓手、调列宽与中键滚动光标。' -ForegroundColor Gray
     Write-Host "  备份位置：$snapshotPath" -ForegroundColor DarkGray
     Write-Host ''
 
@@ -761,9 +826,13 @@ if ($Action -eq 'Menu') {
                 '1' {
                     $sizePick = Read-MenuSizeChoice -ThemeDisplayLabel $themeLabel
                     if (-not $sizePick.Cancelled) {
+                        $covMode = Read-MenuCoverageChoice
                         $result = Invoke-CursorInstall -SelectedTheme '' -RequestedFps "$editionFps" -RequestedSize $sizePick.SizeArg
+                        if ($covMode -eq 'Full32') {
+                            Invoke-OptionalWindhawkSetup -DestThemeDir $result.DestDir
+                        }
                         Write-Host "  已成功应用：$($result.ActiveScheme)" -ForegroundColor Green
-                        Write-Host "  动画帧率：$($result.AppliedFps)  |  指针大小：$($result.AppliedSize)" -ForegroundColor Cyan
+                        Write-Host "  动画帧率：$($result.AppliedFps)  |  指针大小：$($result.AppliedSize)  |  模式：$covMode" -ForegroundColor Cyan
                         Write-Host "  已注册方案：$($result.Registered)" -ForegroundColor Gray
                         Write-Host '  提示：以后想换回原指针和原大小，再次双击 Install.cmd 选择 [2] 即可还原。' -ForegroundColor Gray
                     }
@@ -803,9 +872,13 @@ if ($Action -eq 'Menu') {
                 $displayLabel = Get-SchemeDisplayName -ThemeName $targetTheme -FpsValue $editionFps
                 $sizePick = Read-MenuSizeChoice -ThemeDisplayLabel $displayLabel
                 if (-not $sizePick.Cancelled) {
+                    $covMode = Read-MenuCoverageChoice
                     $result = Invoke-CursorInstall -SelectedTheme $targetTheme -RequestedFps "$editionFps" -RequestedSize $sizePick.SizeArg
+                    if ($covMode -eq 'Full32') {
+                        Invoke-OptionalWindhawkSetup -DestThemeDir $result.DestDir
+                    }
                     Write-Host "  已成功应用：$($result.ActiveScheme)" -ForegroundColor Green
-                    Write-Host "  动画帧率：$($result.AppliedFps)  |  指针大小：$($result.AppliedSize)" -ForegroundColor Cyan
+                    Write-Host "  动画帧率：$($result.AppliedFps)  |  指针大小：$($result.AppliedSize)  |  模式：$covMode" -ForegroundColor Cyan
                     Write-Host "  已同时注册本帧率全部 4 套方案：$($result.Registered)" -ForegroundColor Gray
                     Write-Host '  提示：以后想换回原指针和原大小，重新运行选择 [5] 即可无损还原。' -ForegroundColor Gray
                 }
@@ -856,6 +929,9 @@ if ($Action -eq 'Restore') {
 
 # Install action
 $result = Invoke-CursorInstall -SelectedTheme $Theme -RequestedFps $Fps -RequestedSize $Size
+if ($Mode -eq 'Full32') {
+    Invoke-OptionalWindhawkSetup -DestThemeDir $result.DestDir
+}
 $sizeNote = if (-not [string]::IsNullOrWhiteSpace($Size)) { " Size: $($result.AppliedSize)." } else { '' }
-Write-Host "Applied $($result.ActiveScheme) ($($result.AppliedFps)).$sizeNote Registered scheme(s): $($result.Registered)."
+Write-Host "Applied $($result.ActiveScheme) ($($result.AppliedFps), $Mode).$sizeNote Registered scheme(s): $($result.Registered)."
 Write-Host 'Run Install.cmd (Restore) or Install-Cursors.ps1 -Action Restore to revert to your previous pointers.'

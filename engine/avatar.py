@@ -289,32 +289,330 @@ def build_programmatic_hiss_avatar(
     return canvas
 
 
+def _round_poly_draw(
+    draw: ImageDraw.ImageDraw,
+    pts: list[tuple[float, float]],
+    col: tuple[int, int, int, int],
+    width: int,
+) -> None:
+    for i in range(len(pts) - 1):
+        draw.line([pts[i], pts[i + 1]], fill=col, width=width)
+    rr = width / 2.0
+    for px, py in pts:
+        draw.ellipse([px - rr, py - rr, px + rr, py + rr], fill=col)
+
+
+def _sample_skin_rgb(arr: np.ndarray) -> tuple[int, int, int]:
+    h = arr.shape[0]
+    w = arr.shape[1]
+    strip = arr[int(h * 0.635) : int(h * 0.680), int(w * 0.44) : int(w * 0.56), :3]
+    return tuple(int(v) for v in np.median(strip.reshape(-1, 3), axis=0))
+
+
+def _erase_blink_lashes_only(
+    blink_rgba: Image.Image,
+    *,
+    sides: tuple[str, ...] = ("left", "right"),
+) -> tuple[Image.Image, tuple[int, int, int], dict[str, tuple[float, float]]]:
+    """Tight lash-only erase on `blink_rgba` (exact seamless hiss technique: preserves bangs, brows, shadow & blush!)."""
+    b_arr = np.asarray(blink_rgba, dtype=np.uint8).copy()
+    h, w, _ = b_arr.shape
+    r_ch = b_arr[..., 0].astype(np.int16)
+    g_ch = b_arr[..., 1].astype(np.int16)
+    b_ch = b_arr[..., 2].astype(np.int16)
+    a_ch = b_arr[..., 3]
+    lum = (r_ch + g_ch + b_ch) / 3.0
+    skin_rgb = _sample_skin_rgb(b_arr)
+
+    eye_specs = {
+        "left": (255, 410, 560, 635, 336.0),
+        "right": (495, 650, 560, 635, 566.0),
+    }
+    erase_mask = np.zeros((h, w), dtype=bool)
+    centers: dict[str, tuple[float, float]] = {}
+
+    for side in sides:
+        x0, x1, y0, y1, def_cx = eye_specs[side]
+        sub_lum = lum[y0:y1, x0:x1]
+        sub_a = a_ch[y0:y1, x0:x1]
+        dark = (sub_a > 200) & (sub_lum < 145)
+        ys, xs = np.where(dark)
+        if len(xs) >= 40:
+            cx_med = x0 + float(np.median(xs))
+            cy_med = y0 + float(np.median(ys))
+            keep = (np.abs((x0 + xs) - cx_med) < 76) & (np.abs((y0 + ys) - cy_med) < 36)
+            if keep.any():
+                erase_mask[y0 + ys[keep], x0 + xs[keep]] = True
+                cx_med = x0 + float(xs[keep].mean())
+                cy_med = y0 + float(ys[keep].mean())
+            centers[side] = (cx_med, cy_med)
+        else:
+            centers[side] = (def_cx, 598.0)
+
+    erase_mask = _dilate_bool(erase_mask, size=13)
+    is_purple_hair = ((b_ch - g_ch) > 14) & (lum > 110)
+    erase_mask = erase_mask & (~is_purple_hair) & (a_ch > 200)
+
+    canvas = blink_rgba.copy()
+    mask_img = Image.fromarray((erase_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.GaussianBlur(radius=2.5))
+    skin_layer = Image.new("RGBA", (w, h), (*skin_rgb, 255))
+    canvas.paste(skin_layer, (0, 0), mask_img)
+
+    hair_keep = Image.fromarray((is_purple_hair.astype(np.uint8) * 255), mode="L")
+    canvas.paste(blink_rgba, (0, 0), hair_keep)
+    return canvas, skin_rgb, centers
+
+
+def _composite_left_eye_from_blink(normal_img: Image.Image, blink_img: Image.Image) -> Image.Image:
+    """Seamlessly feather-composite the hand-drawn closed left eye from `blink_img` onto `normal_img`."""
+    out = normal_img.copy()
+    w, h = out.size
+    mask = Image.new("L", (w, h), 0)
+    # Full measured normal-vs-blink left-eye diff bbox is x=[223..425], y=[480..708]
+    ImageDraw.Draw(mask).rounded_rectangle([195, 474, 442, 714], radius=36, fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=7))
+    out.paste(blink_img, (0, 0), mask)
+    return out
+
+
+def _erase_mouth(canvas: Image.Image, skin_rgb: tuple[int, int, int]) -> Image.Image:
+    out = canvas.copy()
+    w, h = out.size
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).ellipse([406, 676, 494, 728], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=3.5))
+    skin_layer = Image.new("RGBA", (w, h), (*skin_rgb, 255))
+    out.paste(skin_layer, (0, 0), mask)
+    return out
+
+
+def _add_cheek_blush(canvas: Image.Image, *, alpha: int = 78) -> None:
+    w, h = canvas.size
+    blush = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(blush, "RGBA")
+    bd.ellipse([242, 650, 352, 706], fill=(255, 146, 178, alpha))
+    bd.ellipse([548, 650, 658, 706], fill=(255, 146, 178, alpha))
+    blush = blush.filter(ImageFilter.GaussianBlur(radius=22))
+    canvas.alpha_composite(blush)
+
+
+def _draw_star4(draw: ImageDraw.ImageDraw, cx: float, cy: float, r_out: float, r_in: float, col: tuple[int, int, int, int]) -> None:
+    pts = []
+    for i in range(8):
+        a = i * math.pi / 4.0 - math.pi / 2.0
+        r = r_out if i % 2 == 0 else r_in
+        pts.append((cx + math.cos(a) * r, cy + math.sin(a) * r))
+    draw.polygon(pts, fill=col)
+
+
+def _draw_mini_heart(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, col: tuple[int, int, int, int]) -> None:
+    draw.ellipse([cx - r * 1.02, cy - r * 0.85, cx + r * 0.08, cy + r * 0.25], fill=col)
+    draw.ellipse([cx - r * 0.08, cy - r * 0.85, cx + r * 1.02, cy + r * 0.25], fill=col)
+    draw.polygon([(cx - r * 0.94, cy - r * 0.05), (cx + r * 0.94, cy - r * 0.05), (cx, cy + r * 1.05)], fill=col)
+
+
+def _draw_wavy_mouth(draw: ImageDraw.ImageDraw, cx: float, cy: float, width: float, amp: float, col: tuple[int, int, int, int], lw: int) -> None:
+    pts = []
+    steps = 16
+    for i in range(steps + 1):
+        u = i / float(steps)
+        x = cx - width / 2.0 + u * width
+        y = cy + math.sin(u * math.pi * 3.0) * amp
+        pts.append((x, y))
+    _round_poly_draw(draw, pts, col, lw)
+
+
+def _build_all_expressions(normal_img: Image.Image, blink_img: Image.Image, hiss_img: Image.Image) -> dict[str, Image.Image]:
+    """Generate 15 seamless, adorable high-res expressions preserving exact bangs, brows, blush & steady 901x901 silhouette."""
+    w, h = normal_img.size
+    orig_alpha = normal_img.split()[3]
+    plum = (52, 26, 70, 255)
+    lcx, lcy = 331.0, 607.0
+    rcx, rcy = 569.0, 606.0
+    mcx, mcy = 450.0, 702.0
+
+    ex: dict[str, Image.Image] = {
+        "normal": normal_img,
+        "blink": blink_img,
+        "hiss": hiss_img,
+    }
+
+    # 1. starry: bright 4-point star highlights inside both pink & gold irises + soft warm blush
+    im = normal_img.copy()
+    _add_cheek_blush(im, alpha=68)
+    d = ImageDraw.Draw(im, "RGBA")
+    _draw_star4(d, lcx, lcy - 6, 36, 12, (255, 250, 255, 245))
+    _draw_star4(d, rcx, rcy - 6, 36, 12, (255, 252, 224, 245))
+    _draw_star4(d, lcx + 22, lcy + 22, 14, 5, (255, 220, 240, 225))
+    _draw_star4(d, rcx - 22, rcy + 22, 14, 5, (255, 232, 160, 225))
+    im.putalpha(orig_alpha)
+    ex["starry"] = im
+
+    # 2. dizzy: SEAMLESS tight blink lash erase + cute heterochromia spiral @_@ eyes + wavy mouth (Wait)
+    im, skin, ctrs = _erase_blink_lashes_only(blink_img)
+    im = _erase_mouth(im, skin)
+    _add_cheek_blush(im, alpha=78)
+    d = ImageDraw.Draw(im, "RGBA")
+    for side, ring_col in (("left", (218, 66, 142, 255)), ("right", (230, 148, 32, 255))):
+        cx, cy = ctrs[side]
+        pts = []
+        for i in range(44):
+            t = i / 43.0
+            ang = t * math.pi * 4.4
+            rr = 7.0 + t * 44.0
+            pts.append((cx + math.cos(ang) * rr, cy + math.sin(ang) * rr))
+        _round_poly_draw(d, pts, ring_col, 10)
+        _round_poly_draw(d, pts[:26], plum, 5)
+    _draw_wavy_mouth(d, mcx, mcy, 72, 9, plum, 8)
+    im.putalpha(orig_alpha)
+    ex["dizzy"] = im
+
+    # 3. glasses: sleek warm-gold round reading glasses (IBeam, VerticalText)
+    im = normal_img.copy()
+    glass = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glass, "RGBA")
+    rad = 90
+    for cx, cy in ((lcx, lcy - 2), (rcx, rcy - 2)):
+        gd.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(224, 240, 255, 52), outline=(235, 194, 96, 255), width=11)
+        gd.ellipse([cx - rad + 5, cy - rad + 5, cx + rad - 5, cy + rad - 5], outline=(110, 72, 28, 115), width=3)
+    gd.arc([416, 586, 484, 636], start=195, end=345, fill=(235, 194, 96, 255), width=10)
+    gd.line([(lcx - rad, lcy - 4), (218, lcy - 12)], fill=(235, 194, 96, 215), width=8)
+    gd.line([(rcx + rad, rcy - 4), (682, rcy - 12)], fill=(235, 194, 96, 215), width=8)
+    im.alpha_composite(glass)
+    im.putalpha(orig_alpha)
+    ex["glasses"] = im
+
+    # 4. aim: SEAMLESS left blink composite + lash-only erase -> crisp '>' targeting squint (Crosshair, Cell)
+    aim_base = _composite_left_eye_from_blink(normal_img, blink_img)
+    im, _, ctrs = _erase_blink_lashes_only(aim_base, sides=("left",))
+    lx_c, ly_c = ctrs["left"]
+    d = ImageDraw.Draw(im, "RGBA")
+    _round_poly_draw(d, [(lx_c - 44, ly_c - 26), (lx_c + 34, ly_c), (lx_c - 44, ly_c + 26)], plum, 15)
+    _draw_star4(d, rcx, rcy - 12, 26, 8, (255, 255, 240, 245))
+    im.putalpha(orig_alpha)
+    ex["aim"] = im
+
+    # 5. blep: playful coral-pink tongue peeking under cat mouth (NWPen)
+    im = normal_img.copy()
+    _add_cheek_blush(im, alpha=68)
+    d = ImageDraw.Draw(im, "RGBA")
+    d.pieslice([mcx - 24, mcy - 10, mcx + 24, mcy + 42], start=0, end=180, fill=(255, 122, 158, 255), outline=plum, width=8)
+    d.line([(mcx, mcy + 14), (mcx, mcy + 34)], fill=(224, 80, 118, 210), width=5)
+    im.putalpha(orig_alpha)
+    ex["blep"] = im
+
+    # 6. effort: SEAMLESS tight blink lash erase + > < determined squint + soft rosy cheeks + tight ω (Size*, ColResize, RowResize)
+    im, skin, ctrs = _erase_blink_lashes_only(blink_img)
+    im = _erase_mouth(im, skin)
+    _add_cheek_blush(im, alpha=88)
+    lx_c, ly_c = ctrs["left"]
+    rx_c, ry_c = ctrs["right"]
+    d = ImageDraw.Draw(im, "RGBA")
+    _round_poly_draw(d, [(lx_c - 44, ly_c - 26), (lx_c + 34, ly_c), (lx_c - 44, ly_c + 26)], plum, 15)
+    _round_poly_draw(d, [(rx_c + 44, ry_c - 26), (rx_c - 34, ry_c), (rx_c + 44, ry_c + 26)], plum, 15)
+    _round_poly_draw(d, [(lx_c - 34, ly_c - 44), (lx_c + 28, ly_c - 32)], (82, 46, 116, 210), 7)
+    _round_poly_draw(d, [(rx_c + 34, ry_c - 44), (rx_c - 28, ry_c - 32)], (82, 46, 116, 210), 7)
+    _round_poly_draw(d, [(mcx - 30, mcy - 2), (mcx - 15, mcy + 14), (mcx, mcy + 2), (mcx + 15, mcy + 14), (mcx + 30, mcy - 2)], plum, 8)
+    im.putalpha(orig_alpha)
+    ex["effort"] = im
+
+    # 7. cling: SEAMLESS tight blink lash erase + > < + wavy ﹏ mouth + warm blush (Grabbing)
+    im, skin, ctrs = _erase_blink_lashes_only(blink_img)
+    im = _erase_mouth(im, skin)
+    _add_cheek_blush(im, alpha=95)
+    lx_c, ly_c = ctrs["left"]
+    rx_c, ry_c = ctrs["right"]
+    d = ImageDraw.Draw(im, "RGBA")
+    _round_poly_draw(d, [(lx_c - 46, ly_c - 24), (lx_c + 36, ly_c + 2), (lx_c - 46, ly_c + 24)], plum, 15)
+    _round_poly_draw(d, [(rx_c + 46, ry_c - 24), (rx_c - 36, ry_c + 2), (rx_c + 46, ry_c + 24)], plum, 15)
+    _draw_wavy_mouth(d, mcx, mcy + 4, 78, 10, plum, 8)
+    im.putalpha(orig_alpha)
+    ex["cling"] = im
+
+    # 8. wide_eyes: big bright twin eye sparkles + tiny surprised 'o' mouth (ZoomIn, Help, PanCenter)
+    im = _erase_mouth(normal_img, _sample_skin_rgb(np.asarray(normal_img, dtype=np.uint8)))
+    _add_cheek_blush(im, alpha=70)
+    d = ImageDraw.Draw(im, "RGBA")
+    d.ellipse([lcx - 22, lcy - 34, lcx + 12, lcy], fill=(255, 255, 255, 245))
+    d.ellipse([rcx - 22, rcy - 34, rcx + 12, rcy], fill=(255, 255, 245, 245))
+    d.ellipse([lcx + 12, lcy + 14, lcx + 28, lcy + 30], fill=(255, 236, 250, 230))
+    d.ellipse([rcx + 12, rcy + 14, rcx + 28, rcy + 30], fill=(255, 244, 198, 230))
+    d.ellipse([mcx - 16, mcy - 14, mcx + 16, mcy + 22], fill=(255, 134, 166, 255), outline=plum, width=8)
+    im.putalpha(orig_alpha)
+    ex["wide_eyes"] = im
+
+    # 9. squint: SEAMLESS tight blink lash erase + cute half-lidded - _ - cat eyes with glowing iris slivers (ZoomOut)
+    im, _, ctrs = _erase_blink_lashes_only(blink_img)
+    lx_c, ly_c = ctrs["left"]
+    rx_c, ry_c = ctrs["right"]
+    d = ImageDraw.Draw(im, "RGBA")
+    for (cx, cy, iris_col, hi_col) in (
+        (lx_c, ly_c, (214, 58, 136, 245), (255, 178, 218, 235)),
+        (rx_c, ry_c, (232, 160, 42, 245), (255, 232, 152, 235)),
+    ):
+        d.pieslice([cx - 34, cy - 26, cx + 34, cy + 34], start=0, end=180, fill=iris_col)
+        d.ellipse([cx - 16, cy + 4, cx + 10, cy + 20], fill=hi_col)
+        _round_poly_draw(d, [(cx - 48, cy - 2), (cx, cy - 6), (cx + 48, cy - 2)], plum, 14)
+    im.putalpha(orig_alpha)
+    ex["squint"] = im
+
+    # 10. wink: SEAMLESS feathered hand-drawn left blink lash onto normal_img! (Copy, Alias)
+    im = _composite_left_eye_from_blink(normal_img, blink_img)
+    _add_cheek_blush(im, alpha=72)
+    d = ImageDraw.Draw(im, "RGBA")
+    _draw_star4(d, rcx, rcy - 8, 28, 9, (255, 252, 224, 245))
+    im.putalpha(orig_alpha)
+    ex["wink"] = im
+
+    # 11. blush_heart: glowing pink hearts inside both irises + soft warm blush (Person)
+    im = normal_img.copy()
+    _add_cheek_blush(im, alpha=88)
+    d = ImageDraw.Draw(im, "RGBA")
+    _draw_mini_heart(d, lcx, lcy + 2, 28, (255, 98, 152, 250))
+    _draw_mini_heart(d, rcx, rcy + 2, 28, (255, 118, 166, 250))
+    d.ellipse([lcx - 16, lcy - 24, lcx - 2, lcy - 10], fill=(255, 255, 255, 235))
+    d.ellipse([rcx - 16, rcy - 24, rcx - 2, rcy - 10], fill=(255, 255, 255, 235))
+    im.putalpha(orig_alpha)
+    ex["blush_heart"] = im
+
+    # 12. dash: SEAMLESS tight blink lash erase + excited laughing > < eyes + open happy pink ▽ mouth (PanUp/Down/Left/Right)
+    im, skin, ctrs = _erase_blink_lashes_only(blink_img)
+    im = _erase_mouth(im, skin)
+    _add_cheek_blush(im, alpha=82)
+    lx_c, ly_c = ctrs["left"]
+    rx_c, ry_c = ctrs["right"]
+    d = ImageDraw.Draw(im, "RGBA")
+    _round_poly_draw(d, [(lx_c - 44, ly_c - 24), (lx_c + 34, ly_c), (lx_c - 44, ly_c + 24)], plum, 15)
+    _round_poly_draw(d, [(rx_c + 44, ry_c - 24), (rx_c - 34, ry_c), (rx_c + 44, ry_c + 24)], plum, 15)
+    d.polygon([(mcx - 32, mcy - 10), (mcx + 32, mcy - 10), (mcx, mcy + 34)], fill=(255, 126, 162, 255), outline=plum, width=8)
+    im.putalpha(orig_alpha)
+    ex["dash"] = im
+
+    return ex
+
+
 def ensure_avatar_assets() -> dict[str, Image.Image]:
-    """Ensure all 3 pixel-aligned transparent avatar PNGs (normal, blink, hiss) exist and are cached."""
-    if len(_AVATAR_CACHE) == 3:
+    """Ensure all 14 pixel-aligned transparent avatar expressions exist and are cached in memory."""
+    if len(_AVATAR_CACHE) >= 14:
         return _AVATAR_CACHE
 
     if not NORMAL_RAW_PATH.is_file():
         raise FileNotFoundError(f"Missing master normal avatar: {NORMAL_RAW_PATH}")
 
     normal_img, crop_box = extract_clean_avatar_rgba(NORMAL_RAW_PATH, NORMAL_RGBA_PATH, crop_box=None)
-    _AVATAR_CACHE["normal"] = normal_img
-
     if BLINK_RAW_PATH.is_file():
         blink_img, _ = extract_clean_avatar_rgba(BLINK_RAW_PATH, BLINK_RGBA_PATH, crop_box=crop_box)
-        _AVATAR_CACHE["blink"] = blink_img
     elif BLINK_RGBA_PATH.is_file():
-        _AVATAR_CACHE["blink"] = Image.open(BLINK_RGBA_PATH).convert("RGBA")
+        blink_img = Image.open(BLINK_RGBA_PATH).convert("RGBA")
     else:
-        _AVATAR_CACHE["blink"] = normal_img
+        blink_img = normal_img
 
     if HISS_RAW_PATH.is_file():
         hiss_img, _ = extract_clean_avatar_rgba(HISS_RAW_PATH, HISS_RGBA_PATH, crop_box=crop_box)
-        _AVATAR_CACHE["hiss"] = hiss_img
     else:
-        hiss_img = build_programmatic_hiss_avatar(_AVATAR_CACHE["blink"], normal_img, HISS_RGBA_PATH)
-        _AVATAR_CACHE["hiss"] = hiss_img
+        hiss_img = build_programmatic_hiss_avatar(blink_img, normal_img, HISS_RGBA_PATH)
 
+    _AVATAR_CACHE.update(_build_all_expressions(normal_img, blink_img, hiss_img))
     return _AVATAR_CACHE
 
 

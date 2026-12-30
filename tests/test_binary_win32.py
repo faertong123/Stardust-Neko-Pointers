@@ -40,8 +40,14 @@ THEME_NAMES = (
     "Pure-Sparkle-Dark",
 )
 
-SOFT_ANI_ROLES = {"Arrow", "Help", "AppStarting", "Wait", "No", "Hand"}
-PURE_ANI_ROLES = {"Arrow", "AppStarting", "Wait", "Hand"}
+SOFT_ANI_ROLES = set(CANONICAL_ROLES)
+PURE_ANI_ROLES = set(CANONICAL_ROLES)
+EXTENDED_ROLES = [
+    "PanCenter", "PanUp", "PanDown", "PanLeft", "PanRight",
+    "Grab", "Grabbing", "ZoomIn", "ZoomOut", "Copy", "Alias",
+    "ColResize", "RowResize", "Cell", "VerticalText",
+]
+ALL_ROLES = CANONICAL_ROLES + EXTENDED_ROLES
 
 _SOFT_HOTSPOTS = {
     "Arrow": (0.082, 0.070),
@@ -61,6 +67,21 @@ _SOFT_HOTSPOTS = {
     "Hand": (0.25, 0.10),
     "Pin": (0.25, 0.10),
     "Person": (0.25, 0.10),
+    "PanCenter": (0.34, 0.34),
+    "PanUp": (0.34, 0.34),
+    "PanDown": (0.34, 0.34),
+    "PanLeft": (0.34, 0.34),
+    "PanRight": (0.34, 0.34),
+    "Grab": (0.34, 0.34),
+    "Grabbing": (0.34, 0.34),
+    "ZoomIn": (0.30, 0.30),
+    "ZoomOut": (0.30, 0.30),
+    "Copy": (0.082, 0.070),
+    "Alias": (0.082, 0.070),
+    "ColResize": (0.34, 0.34),
+    "RowResize": (0.34, 0.34),
+    "Cell": (0.34, 0.34),
+    "VerticalText": (0.34, 0.34),
 }
 
 _PURE_HOTSPOTS = {
@@ -81,6 +102,21 @@ _PURE_HOTSPOTS = {
     "Hand": (0.36, 0.10),
     "Pin": (0.34, 0.11),
     "Person": (0.34, 0.11),
+    "PanCenter": (0.50, 0.50),
+    "PanUp": (0.50, 0.50),
+    "PanDown": (0.50, 0.50),
+    "PanLeft": (0.50, 0.50),
+    "PanRight": (0.50, 0.50),
+    "Grab": (0.50, 0.50),
+    "Grabbing": (0.50, 0.50),
+    "ZoomIn": (0.42, 0.42),
+    "ZoomOut": (0.42, 0.42),
+    "Copy": (0.10, 0.08),
+    "Alias": (0.10, 0.08),
+    "ColResize": (0.50, 0.50),
+    "RowResize": (0.50, 0.50),
+    "Cell": (0.50, 0.50),
+    "VerticalText": (0.50, 0.50),
 }
 
 HOTSPOTS_NORM = {
@@ -417,21 +453,24 @@ class TestBinaryAndWin32(unittest.TestCase):
                     self.assertTrue(normal_still.is_file(), f"Missing {normal_still}")
                     self.assertFalse((theme_dir / "Motions-60fps").exists(), f"Unexpected merged Motions-60fps in {theme_dir}")
                     self.assertFalse((theme_dir / "Scheme-60fps.json").exists(), f"Unexpected merged Scheme-60fps.json in {theme_dir}")
-                    ani_roles = SOFT_ANI_ROLES if theme_name.startswith("Soft-Companion") else PURE_ANI_ROLES
                     for role in CANONICAL_ROLES:
                         rel = scheme["Roles"][role]
                         asset = theme_dir / rel
                         self.assertTrue(asset.is_file(), f"{theme_name}@{fps}fps role {role} missing asset: {asset}")
-                        if role in ani_roles:
-                            self.assertTrue(
-                                rel.startswith("Motions/") and rel.endswith(".ani"),
-                                f"{theme_name}@{fps}fps/{role} -> {rel}",
-                            )
-                        else:
-                            self.assertTrue(
-                                rel.startswith("Shapes/") and rel.endswith(".cur"),
-                                f"{theme_name}@{fps}fps/{role} -> {rel}",
-                            )
+                        self.assertTrue(
+                            rel.startswith("Motions/") and rel.endswith(".ani"),
+                            f"{theme_name}@{fps}fps/{role} must be full animated .ani -> {rel}",
+                        )
+                    ext = scheme.get("ExtendedRoles", {})
+                    self.assertEqual(set(ext.keys()), set(EXTENDED_ROLES))
+                    for erole in EXTENDED_ROLES:
+                        erel = ext[erole]
+                        easset = theme_dir / erel
+                        self.assertTrue(easset.is_file(), f"{theme_name}@{fps}fps ext {erole} missing: {easset}")
+                        self.assertTrue(
+                            erel.startswith("Extended/") and erel.endswith(".ani"),
+                            f"{theme_name}@{fps}fps/{erole} must be Extended .ani -> {erel}",
+                        )
 
     def test_cur_headers_pixels_hotspots_and_and_masks(self) -> None:
         for fps in (30, 60):
@@ -458,7 +497,8 @@ class TestBinaryAndWin32(unittest.TestCase):
         for theme_name in THEME_NAMES:
             for fps, expected_rate in ((30, 2), (60, 1)):
                 theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
-                for role, rel in scheme["Roles"].items():
+                all_items = list(scheme["Roles"].items()) + list(scheme.get("ExtendedRoles", {}).items())
+                for role, rel in all_items:
                     if not rel.lower().endswith(".ani"):
                         continue
                     ani_path = theme_dir / rel
@@ -485,23 +525,14 @@ class TestBinaryAndWin32(unittest.TestCase):
                         self.assertGreater(anih["nFrames"], 0)
                         self.assertGreater(anih["nSteps"], 0)
 
+                        # Anti-stutter v3.0 invariant: uniform smooth per-step rate, ZERO frozen holds!
                         for r in rates:
-                            self.assertGreaterEqual(r, expected_rate)
-                        self.assertIn(expected_rate, rates)
+                            self.assertEqual(r, expected_rate, f"{rel} has uneven stutter rate {r} != {expected_rate}")
+                        min_steps = 24 if fps == 60 else 12
+                        self.assertGreaterEqual(anih["nSteps"], min_steps, f"{rel} too few steps: {anih['nSteps']}")
                         for idx in seq:
                             self.assertGreaterEqual(idx, 0)
                             self.assertLess(idx, anih["nFrames"])
-
-                        # Rest-hold animations must reuse rest frames via seq and/or rate > expected_rate
-                        if role not in ("AppStarting", "Wait"):
-                            self.assertTrue(
-                                anih["nSteps"] > anih["nFrames"] or max(rates) > expected_rate,
-                                f"{rel} does not use seq/rate rest-frame reuse "
-                                f"(nFrames={anih['nFrames']}, nSteps={anih['nSteps']}, max_rate={max(rates)})",
-                            )
-                        else:
-                            expected_loop_frames = (30 if role == "AppStarting" else 32) * (fps // 30)
-                            self.assertEqual(anih["nFrames"], expected_loop_frames)
 
                         norm_xy = HOTSPOTS_NORM[theme_name][role]
                         for frame_bytes in frames:
@@ -558,9 +589,11 @@ class TestBinaryAndWin32(unittest.TestCase):
         for fps in (30, 60):
             for theme_name in THEME_NAMES:
                 theme_dir, scheme = self._load_scheme(theme_name, fps=fps)
-                all_files = [theme_dir / "Normal-Still.cur"] + [
-                    theme_dir / scheme["Roles"][r] for r in CANONICAL_ROLES
-                ]
+                all_files = (
+                    [theme_dir / "Normal-Still.cur"]
+                    + [theme_dir / scheme["Roles"][r] for r in CANONICAL_ROLES]
+                    + [theme_dir / scheme["ExtendedRoles"][r] for r in EXTENDED_ROLES]
+                )
                 for asset in all_files:
                     path_str = str(asset)
                     with self.subTest(fps=fps, theme=theme_name, file=str(asset.relative_to(theme_dir))):

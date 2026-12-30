@@ -178,6 +178,8 @@ class TestContrastAndVisualQuality(unittest.TestCase):
                     if fps == 60 and rel.endswith(".cur"):
                         continue
                     yield f"{theme_name}@{fps}fps", role, theme_dir / rel
+                for erole, erel in scheme.get("ExtendedRoles", {}).items():
+                    yield f"{theme_name}@{fps}fps", erole, theme_dir / erel
 
     def _assert_frame_contrast(
         self,
