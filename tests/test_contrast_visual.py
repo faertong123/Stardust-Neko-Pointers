@@ -397,7 +397,14 @@ class TestContrastAndVisualQuality(unittest.TestCase):
 
     def test_preview_artifacts_exist_and_are_valid(self) -> None:
         required_previews = {
-            t: ["Preview.png", "Windows-Roles.png", "Animated-Roles.gif", "Loading-Roles.gif", "Normal-Loop.gif"]
+            t: [
+                "Preview.png",
+                "Windows-Roles.png",
+                "Animated-Roles.webp",
+                "Animated-Roles.gif",
+                "Loading-Roles.gif",
+                "Normal-Loop.gif",
+            ]
             for t in THEME_NAMES
         }
         try:
@@ -419,6 +426,8 @@ class TestContrastAndVisualQuality(unittest.TestCase):
                             self.assertGreater(h, 64)
                             if p.suffix.lower() == ".gif":
                                 self.assertGreaterEqual(getattr(im, "n_frames", 1), 2)
+                            elif p.suffix.lower() == ".webp":
+                                self.assertGreaterEqual(getattr(im, "n_frames", 1), 120)
 
     def test_sd_ring_arc_draws_swept_sector_not_complement(self) -> None:
         from engine.geometry import sd_ring_arc
