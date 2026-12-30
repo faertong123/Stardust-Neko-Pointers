@@ -809,7 +809,7 @@ if ($Action -eq 'Menu') {
     Write-Host '  ===================================================================' -ForegroundColor Magenta
     Write-Host ''
     Write-Host '  说明：基础 17 件套无需管理员权限；完整 32 件套会通过开源 Windhawk' -ForegroundColor Gray
-    Write-Host '        接管 Chrome / Edge / VS Code 等软件的抓手、调列宽与中键滚动光标。' -ForegroundColor Gray
+    Write-Host '        接管浏览器 / 桌面软件的抓手、缩放、中键滚动与资源管理器文件拖拽/分栏光标。' -ForegroundColor Gray
     Write-Host "  备份位置：$snapshotPath" -ForegroundColor DarkGray
     Write-Host ''
 

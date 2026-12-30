@@ -593,6 +593,103 @@ class TestInstallerAndHygiene(unittest.TestCase):
             _set_win32_cursor_size(before_live_size)
             _reload_win32_cursors()
 
+    def test_windhawk_v110_sync_encoding_and_compile(self) -> None:
+        src_wh_cpp = REPO_ROOT / "windhawk" / "stardust-neko-extra-cursors.wh.cpp"
+        src_wh_ps1 = REPO_ROOT / "windhawk" / "Install-WindhawkMod.ps1"
+        src_root_ps1 = ROOT_PS1
+
+        cpp_text = src_wh_cpp.read_text(encoding="utf-8")
+        for token in (
+            "@version         1.1.0",
+            "ole32.dll",
+            "comctl32.dll",
+            "explorerframe.dll",
+            "MapSystemModuleCursor",
+            "EnsureSettingsLoaded",
+        ):
+            self.assertIn(token, cpp_text, f"Missing expected token in Windhawk mod: {token}")
+
+        # Verify UTF-8 BOM + strict CRLF on both root PowerShell scripts
+        for ps1 in (src_root_ps1, src_wh_ps1):
+            raw = ps1.read_bytes()
+            self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), f"Missing UTF-8 BOM: {ps1}")
+            stripped = raw[3:]
+            self.assertNotIn(b"\n", stripped.replace(b"\r\n", b""), f"Found lone LF in {ps1}")
+
+        # Verify all 10 synced destinations under themes/ match root byte-for-byte
+        theme_names = (
+            "Soft-Companion-Light",
+            "Soft-Companion-Dark",
+            "Pure-Sparkle-Light",
+            "Pure-Sparkle-Dark",
+        )
+        sync_dirs: list[Path] = []
+        for fps_dir in (THEMES_30_DIR, THEMES_60_DIR):
+            sync_dirs.append(fps_dir)
+            for t_name in theme_names:
+                sync_dirs.append(fps_dir / t_name)
+        self.assertEqual(len(sync_dirs), 10)
+
+        root_ps1_bytes = src_root_ps1.read_bytes()
+        wh_cpp_bytes = src_wh_cpp.read_bytes()
+        wh_ps1_bytes = src_wh_ps1.read_bytes()
+        for dest in sync_dirs:
+            self.assertEqual((dest / "Install-Cursors.ps1").read_bytes(), root_ps1_bytes, f"Out-of-sync Install-Cursors.ps1 in {dest}")
+            self.assertEqual((dest / "windhawk" / "stardust-neko-extra-cursors.wh.cpp").read_bytes(), wh_cpp_bytes, f"Out-of-sync mod cpp in {dest}")
+            self.assertEqual((dest / "windhawk" / "Install-WindhawkMod.ps1").read_bytes(), wh_ps1_bytes, f"Out-of-sync Install-WindhawkMod.ps1 in {dest}")
+
+        # Compile with real Windhawk clang++ for both 64-bit & 32-bit when installed
+        compiler_dir = Path(r"C:\Program Files\Windhawk\Compiler")
+        clang = compiler_dir / "bin" / "clang++.exe"
+        engine_base = Path(r"C:\Program Files\Windhawk\Engine")
+        if clang.is_file() and engine_base.is_dir():
+            versions = sorted([p for p in engine_base.iterdir() if p.is_dir()], key=lambda p: p.name)
+            self.assertTrue(versions, f"No Windhawk Engine version dir found under {engine_base}")
+            engine_dir = versions[-1]
+            mod_id = "local@stardust-neko-extra-cursors"
+            mod_ver = "1.1.0"
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                for sub, triple in (("64", "x86_64-w64-mingw32"), ("32", "i686-w64-mingw32")):
+                    wh_lib = engine_dir / sub / "windhawk.lib"
+                    self.assertTrue(wh_lib.is_file(), f"Missing {wh_lib}")
+                    out_dll = tmp_path / f"mod_{sub}.dll"
+                    rsp_path = tmp_path / f"wh_{sub}.rsp"
+                    rsp_lines = [
+                        "-std=c++23", "-O2", "-shared",
+                        "-DUNICODE", "-D_UNICODE",
+                        "-DWINVER=0x0A00", "-D_WIN32_WINNT=0x0A00",
+                        "-D_WIN32_IE=0x0A00", "-DNTDDI_VERSION=0x0A000008",
+                        "-D__USE_MINGW_ANSI_STDIO=0",
+                        "-DWH_MOD",
+                        f'-DWH_MOD_ID=L\\"{mod_id}\\"',
+                        f'-DWH_MOD_VERSION=L\\"{mod_ver}\\"',
+                        f'"{wh_lib.as_posix()}"',
+                        "-x", "c++",
+                        f'"{src_wh_cpp.as_posix()}"',
+                        "-include", "windhawk_api.h",
+                        "-target", triple,
+                        "-Wl,--export-all-symbols",
+                        "-o", f'"{out_dll.as_posix()}"',
+                        "-lgdi32", "-luser32", "-ladvapi32",
+                    ]
+                    rsp_path.write_text("\r\n".join(rsp_lines), encoding="utf-8")
+                    res = subprocess.run(
+                        [str(clang), f"@{rsp_path}"],
+                        cwd=str(compiler_dir),
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=60,
+                    )
+                    self.assertEqual(
+                        res.returncode,
+                        0,
+                        f"clang++ failed for {sub}-bit:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+                    )
+                    self.assertTrue(out_dll.is_file() and out_dll.stat().st_size > 0, f"Empty DLL output for {sub}-bit")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              stardust-neko-extra-cursors
-// @name            Stardust Neko Extra Cursors (Chromium & Autoscroll)
-// @description     Replaces Chromium/Electron hardcoded CSS cursors (grab, grabbing, col-resize, row-resize, zoom, copy, alias, cell, vertical-text) AND middle-click autoscroll cursors (Pan*) with Stardust Neko Pointers v3.0 60fps .ani files. Based on Chromium Cursor Remap & ai-chan-pixel-cursors (MIT).
-// @version         1.0.0
+// @name            Stardust Neko Extra Cursors (Chromium, Explorer & OLE Drag-Drop)
+// @description     Replaces Chromium/Electron hardcoded CSS & autoscroll cursors AND Windows OLE drag-and-drop (ole32.dll) / Explorer & Win32 splitter & autoscroll cursors (comctl32.dll, explorerframe.dll) with Stardust Neko Pointers 60fps/30fps .ani files. Based on Chromium Cursor Remap & ai-chan-pixel-cursors (MIT).
+// @version         1.1.0
 // @author          StardustNekoPointers (based on mazany & 114514Qwe-hue, MIT)
 // @include         *
 // @compilerOptions -lgdi32 -luser32 -ladvapi32
@@ -11,15 +11,17 @@
 
 // ==WindhawkModReadme==
 /*
-# Stardust Neko Extra Cursors (Chromium & Autoscroll)
+# Stardust Neko Extra Cursors (Chromium, Explorer & OLE Drag-Drop)
 
 Adapted under MIT License from [chromium-cursor-remap](https://github.com/mazany) and [ai-chan-pixel-cursors](https://github.com/114514Qwe-hue/ai-chan-pixel-cursors).
 
-Enables all **15 extended 60fps animated cursors** inside Chrome, Edge, VS Code, Antigravity, and other Chromium/Electron/CEF apps:
+Enables all **15 extended 60fps/30fps animated cursors** inside Chrome, Edge, VS Code, Antigravity, and other Chromium/Electron/CEF apps:
 - Autoscroll: `PanCenter`, `PanUp`, `PanDown`, `PanLeft`, `PanRight`
 - Dragging: `Grab`, `Grabbing`
 - Resize / Table / Text: `ColResize`, `RowResize`, `Cell`, `VerticalText`
 - Actions: `ZoomIn`, `ZoomOut`, `Copy`, `Alias`
+
+Also takes over Windows system **OLE drag-and-drop** cursors (`ole32.dll`: Copy/Link/Move/NoDrop) and **File Explorer / Win32 splitter & autoscroll** cursors (`comctl32.dll`, `explorerframe.dll`) using a zero-GDI lazy-load path in non-Chromium GUI processes.
 
 Loads Stardust Neko's native multi-DPI (32/48/64/96) SDF `.ani` frames directly without pixel-art nearest-neighbor resampling.
 */
@@ -29,6 +31,8 @@ Loads Stardust Neko's native multi-DPI (32/48/64/96) SDF `.ani` frames directly 
 /*
 - CursorSizeOverride: 0
   $name: 自定义光标物理像素大小 (0 = 自动跟随系统大小与 DPI)
+- DisableOleAndShellCursors: false
+  $name: 禁用系统 OLE 文件拖拽与资源管理器光标接管 (ole32 / comctl32 / explorerframe)
 - PanCenter:
     - keepOriginal: false
       $name: 保留原版中键静止光标
@@ -151,6 +155,9 @@ enum class CursorKind : int {
     PanDown,
     PanLeft,
     PanRight,
+    SystemArrow,
+    SystemNo,
+    SystemHand,
     Count
 };
 
@@ -171,6 +178,9 @@ static const wchar_t* CursorKindName(CursorKind t) {
         case CursorKind::PanDown:       return L"pan-down";
         case CursorKind::PanLeft:       return L"pan-left";
         case CursorKind::PanRight:      return L"pan-right";
+        case CursorKind::SystemArrow:   return L"system-arrow";
+        case CursorKind::SystemNo:      return L"system-no";
+        case CursorKind::SystemHand:    return L"system-hand";
         default:                        return L"unknown";
     }
 }
@@ -207,6 +217,9 @@ struct SetCursorHookScope {
 };
 
 static std::atomic<bool> g_unloading{false};
+static bool g_isChromium = false;
+static std::atomic<bool> g_settingsLoaded{false};
+static std::atomic<bool> g_oleAndShellEnabled{true};
 static std::map<std::wstring, HCURSOR> g_fileCursors;
 static SRWLOCK g_loadLock = SRWLOCK_INIT;
 
@@ -805,11 +818,72 @@ static void InitAutoscrollReferences() {
     }
 }
 
-static bool IsUser32ModuleName(const wchar_t* modName) {
-    if (!modName || !modName[0]) return false;
-    const wchar_t* base = wcsrchr(modName, L'\\');
-    base = base ? base + 1 : modName;
-    return _wcsicmp(base, L"user32.dll") == 0 || _wcsicmp(base, L"USER32") == 0;
+static const wchar_t* GetModuleBaseName(const wchar_t* modName) {
+    if (!modName || !modName[0]) return L"";
+    const wchar_t* slash = wcsrchr(modName, L'\\');
+    const wchar_t* fslash = wcsrchr(modName, L'/');
+    const wchar_t* base = modName;
+    if (slash && slash + 1 > base) base = slash + 1;
+    if (fslash && fslash + 1 > base) base = fslash + 1;
+    return base;
+}
+
+static CursorKind MapSystemModuleCursor(const wchar_t* baseName, WORD resId, bool allowOleAndShell) {
+    if (!baseName || !baseName[0] || resId == 0) {
+        return CursorKind::Unknown;
+    }
+    if (_wcsicmp(baseName, L"user32.dll") == 0 || _wcsicmp(baseName, L"user32") == 0) {
+        if (resId >= 32652 && resId <= 32662) {
+            return MapAutoscrollId(resId);
+        }
+        return CursorKind::Unknown;
+    }
+    if (!allowOleAndShell) {
+        return CursorKind::Unknown;
+    }
+    if (_wcsicmp(baseName, L"ole32.dll") == 0 || _wcsicmp(baseName, L"ole32") == 0) {
+        switch (resId) {
+            case 1: return CursorKind::SystemNo;     // NoDrop
+            case 2:                                  // Move
+            case 5: return CursorKind::SystemArrow;  // ScrollMove
+            case 3:                                  // Copy
+            case 6: return CursorKind::Copy;         // ScrollCopy
+            case 4:                                  // Link
+            case 7: return CursorKind::Alias;        // ScrollLink
+            default: return CursorKind::Unknown;
+        }
+    }
+    if (_wcsicmp(baseName, L"comctl32.dll") == 0 || _wcsicmp(baseName, L"comctl32") == 0) {
+        switch (resId) {
+            case 102: return CursorKind::Grabbing;    // Drag box + hand
+            case 104: return CursorKind::Copy;        // Drag copy arrow + '+'
+            case 105: return CursorKind::SystemArrow; // Drag move arrow
+            case 106:                                 // Column divider <-|->
+            case 107: return CursorKind::ColResize;   // Column divider <-||->
+            case 108: return CursorKind::SystemHand;  // Legacy Win32 link hand
+            case 109:                                 // Autoscroll origin V
+            case 110:                                 // Autoscroll origin H
+            case 111: return CursorKind::PanCenter;   // Autoscroll origin Both
+            case 112:                                 // Autoscroll Up
+            case 116:                                 // Autoscroll NE
+            case 117: return CursorKind::PanUp;       // Autoscroll NW
+            case 113:                                 // Autoscroll Down
+            case 118:                                 // Autoscroll SE
+            case 119: return CursorKind::PanDown;     // Autoscroll SW
+            case 114: return CursorKind::PanRight;    // Autoscroll Right
+            case 115: return CursorKind::PanLeft;     // Autoscroll Left
+            case 135: return CursorKind::RowResize;   // Row divider
+            default: return CursorKind::Unknown;
+        }
+    }
+    if (_wcsicmp(baseName, L"explorerframe.dll") == 0 || _wcsicmp(baseName, L"explorerframe") == 0) {
+        switch (resId) {
+            case 103: return CursorKind::SystemNo;    // Hand + forbidden circle
+            case 512: return CursorKind::ColResize;   // Vertical pane/column splitter <-|->
+            default: return CursorKind::Unknown;
+        }
+    }
+    return CursorKind::Unknown;
 }
 
 static CursorKind ClassifyResourceCursor(HMODULE module, LPCWSTR name, uint32_t& hash) {
@@ -846,7 +920,7 @@ static CursorKind ClassifyResourceCursor(HMODULE module, LPCWSTR name, uint32_t&
     return CursorKind::Unknown;
 }
 
-static CursorKind ClassifyCursor(HCURSOR hCursor) {
+static CursorKind ClassifyCursor(HCURSOR hCursor, bool allowPixelHash) {
     ICONINFOEXW info = {sizeof(info)};
     if (!GetIconInfoExW(hCursor, &info)) {
         return CursorKind::Unknown;
@@ -854,12 +928,18 @@ static CursorKind ClassifyCursor(HCURSOR hCursor) {
     if (info.hbmColor) DeleteObject(info.hbmColor);
     if (info.hbmMask) DeleteObject(info.hbmMask);
 
-    if (info.szModName[0] && (info.wResID || info.szResName[0])) {
-        if (IsUser32ModuleName(info.szModName) && info.wResID >= 32652 && info.wResID <= 32662) {
-            CursorKind k = MapAutoscrollId(info.wResID);
-            Wh_Log(L"cursor %p: user32 #%u -> %s", hCursor, info.wResID, CursorKindName(k));
-            return k;
+    if (info.szModName[0] && info.wResID) {
+        const wchar_t* baseName = GetModuleBaseName(info.szModName);
+        CursorKind sysKind = MapSystemModuleCursor(
+            baseName, info.wResID, g_oleAndShellEnabled.load(std::memory_order_relaxed));
+        if (sysKind != CursorKind::Unknown) {
+            Wh_Log(L"cursor %p: %s #%u -> %s", hCursor, baseName, info.wResID,
+                   CursorKindName(sysKind));
+            return sysKind;
         }
+    }
+
+    if (allowPixelHash && info.szModName[0] && (info.wResID || info.szResName[0])) {
         HMODULE module = GetModuleHandleW(info.szModName);
         CursorKind type = CursorKind::Unknown;
         uint32_t hash = 0;
@@ -1028,11 +1108,56 @@ static bool IsChromiumChildProcess() {
     return HasChromiumTypeSwitch(GetCommandLineW());
 }
 
+static bool IsExcludedNonChromiumProcess() {
+    wchar_t path[MAX_PATH] = {};
+    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return true;
+    }
+    const wchar_t* exe = GetModuleBaseName(path);
+    static const wchar_t* kExcluded[] = {
+        L"windhawk.exe",
+        L"windhawk-ui.exe",
+        L"csrss.exe",
+        L"dwm.exe",
+        L"winlogon.exe",
+        L"logonui.exe",
+        L"lsass.exe",
+        L"services.exe",
+        L"smss.exe",
+        L"wininit.exe",
+        L"svchost.exe",
+        L"fontdrvhost.exe",
+        L"sihost.exe",
+        L"ctfmon.exe",
+        L"conhost.exe",
+        L"openconsole.exe",
+        L"cmd.exe",
+        L"powershell.exe",
+        L"pwsh.exe",
+        L"runtimebroker.exe",
+        L"searchindexer.exe",
+        L"msmpeng.exe",
+        L"wmiprvse.exe",
+        L"audiodg.exe",
+        L"spoolsv.exe",
+        L"taskhostw.exe",
+        L"dllhost.exe",
+    };
+    for (const auto* name : kExcluded) {
+        if (_wcsicmp(exe, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool IsSystemCursor(HCURSOR h) {
     return g_systemCursors.count(h) > 0;
 }
 
 static void CacheSystemCursors() {
+    g_systemCursors.clear();
     for (const auto& e : kSystemCursors) {
         HCURSOR h = LoadCursorW(NULL, e.id);
         if (h) g_systemCursors.insert(h);
@@ -1041,8 +1166,7 @@ static void CacheSystemCursors() {
 
 static const wchar_t kKeepOriginalKey[] = L"keepOriginal";
 
-static ModSettings LoadSettings() {
-    ExclusiveLock loadLock(g_loadLock);
+static ModSettings LoadSettingsLocked() {
     ModSettings next;
 
     struct TypeSetting {
@@ -1087,7 +1211,32 @@ static ModSettings LoadSettings() {
         }
         Wh_Log(L"%s: '%s' -> %p", CursorKindName(t.type), source.c_str(), slot);
     }
+    next.replacement[static_cast<int>(CursorKind::SystemArrow)] = LoadCursorW(NULL, IDC_ARROW);
+    next.replacement[static_cast<int>(CursorKind::SystemNo)]    = LoadCursorW(NULL, IDC_NO);
+    next.replacement[static_cast<int>(CursorKind::SystemHand)]  = LoadCursorW(NULL, IDC_HAND);
     return next;
+}
+
+static ModSettings LoadSettings() {
+    ExclusiveLock loadLock(g_loadLock);
+    return LoadSettingsLocked();
+}
+
+// CRITICAL LOCK ORDER: always acquire g_loadLock before g_lock; never hold g_lock here.
+static void EnsureSettingsLoaded() {
+    if (g_settingsLoaded.load(std::memory_order_acquire)) {
+        return;
+    }
+    ExclusiveLock loadLock(g_loadLock);
+    if (g_settingsLoaded.load(std::memory_order_acquire)) {
+        return;
+    }
+    ModSettings next = LoadSettingsLocked();
+    {
+        ExclusiveLock lock(g_lock);
+        g_settings = next;
+    }
+    g_settingsLoaded.store(true, std::memory_order_release);
 }
 
 using SetCursor_t = decltype(&SetCursor);
@@ -1123,7 +1272,10 @@ static HCURSOR WINAPI SetCursor_Hook(HCURSOR hCursor) {
             ++g_classifying[hCursor];
             generation = g_generation;
         }
-        CursorKind type = ClassifyCursor(hCursor);
+        CursorKind type = ClassifyCursor(hCursor, g_isChromium);
+        if (type != CursorKind::Unknown && !g_settingsLoaded.load(std::memory_order_acquire)) {
+            EnsureSettingsLoaded();
+        }
         {
             ExclusiveLock lock(g_lock);
             auto it = g_classifying.find(hCursor);
@@ -1174,8 +1326,25 @@ static BOOL WINAPI DestroyIcon_Hook(HICON hIcon) {
 }
 
 BOOL Wh_ModInit() {
-    if (!IsChromiumProcess() || IsChromiumChildProcess()) {
+    if (IsChromiumChildProcess()) {
         return FALSE;
+    }
+
+    g_isChromium = IsChromiumProcess();
+    g_oleAndShellEnabled.store(
+        Wh_GetIntSetting(L"DisableOleAndShellCursors") == 0,
+        std::memory_order_relaxed);
+
+    if (!g_isChromium) {
+        if (!g_oleAndShellEnabled.load(std::memory_order_relaxed)) {
+            return FALSE;
+        }
+        if (IsExcludedNonChromiumProcess()) {
+            return FALSE;
+        }
+        if (GetModuleHandleW(L"user32.dll") == NULL) {
+            return FALSE;
+        }
     }
 
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
@@ -1195,11 +1364,15 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
-    InitAutoscrollReferences();
-    g_settings = LoadSettings();
     CacheSystemCursors();
-
-    Wh_Log(L"Stardust Neko Extra Cursors active in Chromium main process");
+    if (g_isChromium) {
+        InitAutoscrollReferences();
+        g_settings = LoadSettings();
+        g_settingsLoaded.store(true, std::memory_order_release);
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.0 active in Chromium main process");
+    } else {
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.0 active in GUI/Explorer lazy mode");
+    }
     return TRUE;
 }
 
@@ -1217,8 +1390,19 @@ void Wh_ModUninit() {
 }
 
 void Wh_ModSettingsChanged() {
-    ModSettings next = LoadSettings();
-    ExclusiveLock lock(g_lock);
-    g_settings = next;
-    ++g_generation;
+    g_oleAndShellEnabled.store(
+        Wh_GetIntSetting(L"DisableOleAndShellCursors") == 0,
+        std::memory_order_relaxed);
+    if (g_isChromium || g_settingsLoaded.load(std::memory_order_acquire)) {
+        ModSettings next = LoadSettings();
+        ExclusiveLock lock(g_lock);
+        g_settings = next;
+        g_classifiedCursors.clear();
+        CacheSystemCursors();
+        ++g_generation;
+    } else {
+        ExclusiveLock lock(g_lock);
+        g_classifiedCursors.clear();
+        ++g_generation;
+    }
 }

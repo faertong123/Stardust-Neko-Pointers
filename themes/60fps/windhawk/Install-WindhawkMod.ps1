@@ -239,7 +239,7 @@ if (-not (Test-IsAdmin)) {
         }
         throw "Elevated Windhawk mod setup exited with code $($proc.ExitCode)"
     }
-    Write-Host '  Windhawk 扩展 15 枚光标已激活！已隐藏 Windhawk 托盘图标；若浏览器 / Antigravity 在安装前就已打开，请完全关闭后重开一次即可生效。' -ForegroundColor Green
+    Write-Host '  Windhawk 扩展 15 枚光标已激活！文件资源管理器拖拽/分栏光标实时生效，此前已打开的浏览器 / 桌面软件完全关闭后重开一次即可生效。' -ForegroundColor Green
     return
 }
 
@@ -339,7 +339,7 @@ try {
     Invoke-ApplyModSettings -ExtDir $ExtendedDir -ModVersion $modVer -DllName $dllName
     Hide-WindhawkTrayIcon
     Write-WhLog "SUCCESS: $ModId@$modVer ($dllName) active (smooth hot-reload, HideTrayIcon=1)."
-    Write-Host "  Windhawk 扩展 15 枚光标 Mod 已激活（平滑热重载 + 已隐藏托盘图标）：$ModId@$modVer" -ForegroundColor Green
+    Write-Host "  Windhawk 扩展光标 Mod 已激活（平滑热重载 + 已隐藏托盘图标 · 资源管理器拖拽/分栏实时生效）：$ModId@$modVer" -ForegroundColor Green
     exit 0
 } catch {
     Write-WhLog "ERROR: $($_.Exception.ToString())"
