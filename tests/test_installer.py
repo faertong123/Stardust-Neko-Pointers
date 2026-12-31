@@ -593,14 +593,30 @@ class TestInstallerAndHygiene(unittest.TestCase):
             _set_win32_cursor_size(before_live_size)
             _reload_win32_cursors()
 
-    def test_windhawk_v110_sync_encoding_and_compile(self) -> None:
+    def test_extended_cursor_auto_and_fixed_size(self) -> None:
+        compiler = Path(r"C:\Program Files\Windhawk\Compiler\bin\clang++.exe")
+        if not compiler.exists():
+            self.skipTest("Windhawk compiler not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "cursor-size.exe"
+            source = REPO_ROOT / "tests" / "test_cursor_scaling.cpp"
+            subprocess.run([
+                str(compiler), "-std=c++23", "-DWH_MOD", "-DWH_EDITING", "-DUNICODE", "-D_UNICODE",
+                "-DWINVER=0x0A00", "-D_WIN32_WINNT=0x0A00", "-DNTDDI_VERSION=0x0A000008",
+                "-municode", "-static", str(source), "-o", str(exe), "-lgdi32", "-luser32", "-ladvapi32",
+            ], check=True, timeout=60)
+            asset = THEMES_60_DIR / "Soft-Companion-Light" / "Extended" / "ext-grab.ani"
+            result = subprocess.run([str(exe), str(asset)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_windhawk_v111_sync_encoding_and_compile(self) -> None:
         src_wh_cpp = REPO_ROOT / "windhawk" / "stardust-neko-extra-cursors.wh.cpp"
         src_wh_ps1 = REPO_ROOT / "windhawk" / "Install-WindhawkMod.ps1"
         src_root_ps1 = ROOT_PS1
 
         cpp_text = src_wh_cpp.read_text(encoding="utf-8")
         for token in (
-            "@version         1.1.0",
+            "@version         1.1.1",
             "ole32.dll",
             "comctl32.dll",
             "explorerframe.dll",
@@ -647,7 +663,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
             self.assertTrue(versions, f"No Windhawk Engine version dir found under {engine_base}")
             engine_dir = versions[-1]
             mod_id = "local@stardust-neko-extra-cursors"
-            mod_ver = "1.1.0"
+            mod_ver = "1.1.1"
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 for sub, triple in (("64", "x86_64-w64-mingw32"), ("32", "i686-w64-mingw32")):

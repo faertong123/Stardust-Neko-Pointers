@@ -13,7 +13,7 @@
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载压缩包（推荐 `Stardust-Neko-Pointers-v3.1.0-60fps-All-Themes.zip`，内含全部 4 套主题；低配置设备可选 `30fps-All-Themes`）。
+1. 前往 [Releases](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载压缩包（推荐 `Stardust-Neko-Pointers-v3.1.1-60fps-All-Themes.zip`，内含全部 4 套主题；低配置设备可选 `30fps-All-Themes`）。
 2. 解压后双击 `Install.cmd`（克隆仓库可直接双击 `Install-60fps.cmd` 或 `Install-30fps.cmd`）。
 3. 选择主题（`1–4`：`Soft-Companion` 浅/深、`Pure-Sparkle` 浅/深）。
 4. 选择指针大小：`[1] 32px`、`[2] 48px`、`[3] 64px`、`[4] 保持当前`。
@@ -52,7 +52,13 @@
 
 </details>
 
-## 更新记录 (v3.1.0)
+## 更新记录
+
+### v3.1.1
+
+修复了部分屏幕上扩展指针比系统指针小的问题。抓手、缩放、中键滚动等指针现在会跟随 Windows 的显示缩放设置。
+
+### v3.1.0
 
 - **Windows OLE 文件拖拽光标（`ole32.dll`）**：接管 `Copy`、`Link`、`Move`、`NoDrop` 及对应滚动拖拽光标，解决从资源管理器拖文件到浏览器或桌面软件时变回系统白箭头的问题。
 - **资源管理器与 Win32 分栏 / 滚动（`comctl32.dll`、`explorerframe.dll`）**：接管列宽 / 行高分隔条、拖拽与中键平移光标。

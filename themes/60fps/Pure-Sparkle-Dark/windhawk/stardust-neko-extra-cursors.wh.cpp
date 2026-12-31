@@ -2,7 +2,7 @@
 // @id              stardust-neko-extra-cursors
 // @name            Stardust Neko Extra Cursors (Chromium, Explorer & OLE Drag-Drop)
 // @description     Replaces Chromium/Electron hardcoded CSS & autoscroll cursors AND Windows OLE drag-and-drop (ole32.dll) / Explorer & Win32 splitter & autoscroll cursors (comctl32.dll, explorerframe.dll) with Stardust Neko Pointers 60fps/30fps .ani files. Based on Chromium Cursor Remap & ai-chan-pixel-cursors (MIT).
-// @version         1.1.0
+// @version         1.1.1
 // @author          StardustNekoPointers (based on mazany & 114514Qwe-hue, MIT)
 // @include         *
 // @compilerOptions -lgdi32 -luser32 -ladvapi32
@@ -256,6 +256,7 @@ static LPCWSTR ResolveIdcConstant(const std::wstring& name) {
 }
 
 static constexpr UINT kCursorCreationScalingNone = 1;
+static constexpr UINT kCursorCreationScalingDefault = 2;
 using SetThreadCursorCreationScaling_t = UINT (WINAPI*)(UINT);
 
 static SetThreadCursorCreationScaling_t GetSetThreadCursorCreationScaling() {
@@ -266,33 +267,6 @@ static SetThreadCursorCreationScaling_t GetSetThreadCursorCreationScaling() {
                    : nullptr;
     }();
     return fn;
-}
-
-static int GetTargetCursorPixelSize(bool hasScalingNoneApi) {
-    int overridePx = Wh_GetIntSetting(L"CursorSizeOverride");
-    if (overridePx >= 16 && overridePx <= 256) {
-        return overridePx;
-    }
-    UINT dpi = GetDpiForSystem();
-    if (dpi < 96) dpi = 96;
-
-    if (!hasScalingNoneApi) {
-        // Fallback for Windows 10 where DWM multiplies custom cursors by CursorBaseSize/32.
-        int px = static_cast<int>((32 * dpi + 48) / 96);
-        return px < 32 ? 32 : (px > 256 ? 256 : px);
-    }
-
-    DWORD baseSize = 32;
-    DWORD cb = sizeof(baseSize);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize",
-                     RRF_RT_REG_DWORD, NULL, &baseSize, &cb) != ERROR_SUCCESS ||
-        baseSize < 16 || baseSize > 256) {
-        baseSize = 32;
-    }
-    int px = static_cast<int>(baseSize);
-    if (px < 32) px = 32;
-    if (px > 256) px = 256;
-    return px;
 }
 
 static uint32_t ReadLE32(const uint8_t* p) {
@@ -612,37 +586,33 @@ static HCURSOR LoadCursorFromSource(const std::wstring& rawSource) {
         return h;
     }
 
-    auto setScaling = GetSetThreadCursorCreationScaling();
-    int targetPx = GetTargetCursorPixelSize(setScaling != nullptr);
-    std::wstring cacheKey = source + L"#" + std::to_wstring(targetPx) +
-                            (setScaling ? L"#sdf_noscale" : L"#sdf_default");
+    // CursorBaseSize is a user preference, not a physical bitmap width. In auto
+    // mode let Windows select the resource and scale it for the active monitor.
+    const int requested = Wh_GetIntSetting(L"CursorSizeOverride");
+    const int targetPx = (requested >= 16 && requested <= 256) ? requested : 0;
+    const std::wstring cacheKey = source + L"#" + std::to_wstring(targetPx);
     auto cached = g_fileCursors.find(cacheKey);
     if (cached != g_fileCursors.end()) {
         return cached->second;
     }
 
-    // Pre-scale with exact pixel-art Nearest-Neighbor to native targetPx x targetPx so
-    // Windows 11 LoadImageW under CURSOR_CREATION_SCALING_NONE does zero bilinear blurring.
-    std::wstring loadPath = source;
-
-    UINT prevScaling = 0;
-    if (setScaling) {
-        prevScaling = setScaling(kCursorCreationScalingNone);
-    }
+    const auto setScaling = GetSetThreadCursorCreationScaling();
+    const UINT mode = targetPx ? kCursorCreationScalingNone : kCursorCreationScalingDefault;
+    const UINT prevScaling = setScaling ? setScaling(mode) : 0;
     HCURSOR h = static_cast<HCURSOR>(LoadImageW(
-        NULL, loadPath.c_str(), IMAGE_CURSOR,
-        targetPx, targetPx, LR_LOADFROMFILE));
+        NULL, source.c_str(), IMAGE_CURSOR, targetPx, targetPx,
+        LR_LOADFROMFILE | (targetPx ? 0 : LR_DEFAULTSIZE)));
+    const DWORD error = h ? ERROR_SUCCESS : GetLastError();
     if (setScaling && prevScaling != 0) {
         setScaling(prevScaling);
     }
     if (h) {
         g_fileCursors[cacheKey] = h;
-        Wh_Log(L"Loaded '%s' (nn='%s') at %dx%d (scalingNone=%d) -> %p",
-               source.c_str(), loadPath.c_str(), targetPx, targetPx, setScaling ? 1 : 0, h);
+        Wh_Log(L"Loaded '%s' (overridePx=%d) -> %p", source.c_str(), targetPx, h);
         return h;
     }
 
-    Wh_Log(L"Cannot load file cursor '%s' (err=%lu)", source.c_str(), GetLastError());
+    Wh_Log(L"Cannot load file cursor '%s' (err=%lu)", source.c_str(), error);
     return NULL;
 }
 
@@ -1369,9 +1339,9 @@ BOOL Wh_ModInit() {
         InitAutoscrollReferences();
         g_settings = LoadSettings();
         g_settingsLoaded.store(true, std::memory_order_release);
-        Wh_Log(L"Stardust Neko Extra Cursors v1.1.0 active in Chromium main process");
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.1 active in Chromium main process");
     } else {
-        Wh_Log(L"Stardust Neko Extra Cursors v1.1.0 active in GUI/Explorer lazy mode");
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.1 active in GUI/Explorer lazy mode");
     }
     return TRUE;
 }
