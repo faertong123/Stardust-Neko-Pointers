@@ -1801,7 +1801,7 @@ def build_theme(
         )
 
     scheme = {
-        "Version": "3.0.0",
+        "Version": "3.3.0",
         "Theme": theme,
         "Fps": int(fps),
         "Roles": {role: role_map[role] for role in CANONICAL_ROLES},
@@ -1863,7 +1863,7 @@ def build_theme_editions(
 
     for fps, tdir in edition_dirs.items():
         scheme = {
-            "Version": "3.0.0",
+            "Version": "3.3.0",
             "Theme": theme,
             "Fps": int(fps),
             "Roles": {role: role_map[role] for role in CANONICAL_ROLES},

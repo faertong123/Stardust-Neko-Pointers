@@ -1,5 +1,6 @@
 import ctypes
 from ctypes import wintypes
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -615,6 +616,247 @@ class TestInstallerAndHygiene(unittest.TestCase):
                 pan = subprocess.run([str(exe), "--chrome-pan", str(chrome_dll)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(pan.returncode, 0, pan.stdout + pan.stderr)
 
+    def test_check_update_version_compare_mirror_fallback_and_reapply(self) -> None:
+        import http.server
+        import io
+        import json
+        import threading
+        import zipfile
+
+        uid = uuid.uuid4().hex[:12]
+        test_subkey = f"Software\\StardustNekoPointersUpdate_{uid}"
+        test_acc_subkey = f"Software\\StardustNekoPointersUpdateAcc_{uid}"
+        try:
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_SET_VALUE
+            ) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Update Original Scheme")
+                winreg.SetValueEx(k, "Scheme Source", 0, winreg.REG_DWORD, 2)
+                winreg.SetValueEx(k, "Arrow", 0, winreg.REG_EXPAND_SZ, "%SystemRoot%\\cursors\\aero_arrow.cur")
+                winreg.SetValueEx(k, "CursorBaseSize", 0, winreg.REG_DWORD, 48)
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, test_acc_subkey, 0, winreg.KEY_SET_VALUE
+            ) as ak:
+                winreg.SetValueEx(ak, "CursorSize", 0, winreg.REG_DWORD, 2)
+
+            src_theme = THEMES_60_DIR / "Soft-Companion-Light"
+            scheme = json.loads((src_theme / "Scheme.json").read_text(encoding="utf-8"))
+            scheme["Version"] = "9.9.9"
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Scheme.json", json.dumps(scheme, indent=2) + "\n")
+                zf.write(src_theme / "Normal-Still.cur", "Normal-Still.cur")
+                for rel in list(scheme["Roles"].values()) + list(scheme["ExtendedRoles"].values()):
+                    zf.writestr(rel, b"RIFF")
+                zf.write(src_theme / "Install-Cursors.ps1", "Install-Cursors.ps1")
+                zf.write(src_theme / "Install.cmd", "Install.cmd")
+            zip_bytes = buf.getvalue()
+
+            state = {"direct_hits": 0, "mirror_hits": 0}
+            server_holder: dict[str, int] = {}
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    pass
+
+                def do_GET(self):
+                    port = server_holder["port"]
+                    if self.path == "/latest":
+                        payload = json.dumps({
+                            "tag_name": "v9.9.9",
+                            "name": "Stardust Neko Pointers v9.9.9",
+                            "body": "测试更新说明",
+                            "html_url": f"http://127.0.0.1:{port}/releases/tag/v9.9.9",
+                            "assets": [
+                                {
+                                    "name": "Stardust-Neko-Pointers-v9.9.9-60fps-All-Themes.zip",
+                                    "browser_download_url": f"http://127.0.0.1:{port}/download/All-Themes.zip",
+                                },
+                                {
+                                    "name": "Stardust-Neko-Pointers-v9.9.9-60fps-Soft-Companion-Light.zip",
+                                    "browser_download_url": f"http://127.0.0.1:{port}/download/fail-direct.zip",
+                                },
+                            ],
+                        }).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                    elif self.path == "/latest-same":
+                        payload = json.dumps({
+                            "tag_name": "v3.3.0",
+                            "name": "Stardust Neko Pointers v3.3.0",
+                            "body": "",
+                            "html_url": f"http://127.0.0.1:{port}/releases/tag/v3.3.0",
+                            "assets": [],
+                        }).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                    elif self.path == "/download/fail-direct.zip":
+                        state["direct_hits"] += 1
+                        self.send_response(404)
+                        self.end_headers()
+                    elif self.path.startswith("/mirror/http://"):
+                        state["mirror_hits"] += 1
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/zip")
+                        self.send_header("Content-Length", str(len(zip_bytes)))
+                        self.end_headers()
+                        self.wfile.write(zip_bytes)
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+            httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            server_holder["port"] = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with tempfile.TemporaryDirectory() as tmp_local:
+                    env_ovr = {"LOCALAPPDATA": tmp_local}
+                    install_base = Path(tmp_local) / "Stardust-Neko-Pointers"
+                    snap_file = install_base / "previous-pointers.clixml"
+                    ver_file = install_base / "installed-version.txt"
+                    ps1_standalone = src_theme / "Install-Cursors.ps1"
+                    port = server_holder["port"]
+
+                    init_res = _run_ps1(
+                        ps1_standalone,
+                        [
+                            "-Action", "Install",
+                            "-Theme", "Soft-Companion-Light",
+                            "-Size", "Medium",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                    )
+                    self.assertEqual(init_res.returncode, 0, f"Initial install failed:\n{init_res.stdout}\n{init_res.stderr}")
+                    self.assertTrue(snap_file.is_file())
+                    self.assertTrue(ver_file.is_file())
+                    self.assertEqual(ver_file.read_text(encoding="utf-8").strip(), "3.3.0")
+                    snap_before = snap_file.read_bytes()
+
+                    check_res = _run_ps1(
+                        ps1_standalone,
+                        [
+                            "-Action", "CheckUpdate",
+                            "-CheckOnly",
+                            "-UpdateApiUrl", f"http://127.0.0.1:{port}/latest",
+                            "-UpdateMirrorPrefixes", f"http://127.0.0.1:{port}/mirror/",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                    )
+                    self.assertEqual(check_res.returncode, 0, f"CheckOnly failed:\n{check_res.stdout}\n{check_res.stderr}")
+                    self.assertIn("v9.9.9", check_res.stdout)
+                    self.assertIn("Soft-Companion-Light.zip", check_res.stdout)
+                    self.assertEqual(state["direct_hits"], 0)
+                    self.assertEqual(state["mirror_hits"], 0)
+                    self.assertEqual(_snapshot_hkcu_values(test_subkey, TRACKED_VALUES)[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
+
+                    all_check = _run_ps1(
+                        ROOT_PS1,
+                        [
+                            "-Action", "CheckUpdate",
+                            "-CheckOnly",
+                            "-RootDir", str(THEMES_60_DIR),
+                            "-UpdateApiUrl", f"http://127.0.0.1:{port}/latest",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                    )
+                    self.assertEqual(all_check.returncode, 0, f"All-Themes check failed:\n{all_check.stdout}\n{all_check.stderr}")
+                    self.assertIn("All-Themes.zip", all_check.stdout)
+
+                    same_res = _run_ps1(
+                        ps1_standalone,
+                        [
+                            "-Action", "CheckUpdate",
+                            "-CheckOnly",
+                            "-UpdateApiUrl", f"http://127.0.0.1:{port}/latest-same",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                    )
+                    self.assertEqual(same_res.returncode, 0, f"Same check failed:\n{same_res.stdout}\n{same_res.stderr}")
+                    self.assertIn("当前已是最新版本", same_res.stdout)
+
+                    upd_res = _run_ps1(
+                        ps1_standalone,
+                        [
+                            "-Action", "CheckUpdate",
+                            "-Yes",
+                            "-UpdateApiUrl", f"http://127.0.0.1:{port}/latest",
+                            "-UpdateMirrorPrefixes", f"http://127.0.0.1:{port}/mirror/",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                    )
+                    self.assertEqual(upd_res.returncode, 0, f"Update failed:\n{upd_res.stdout}\n{upd_res.stderr}")
+                    self.assertIn("已更新到 v9.9.9", upd_res.stdout)
+                    self.assertGreaterEqual(state["direct_hits"], 1)
+                    self.assertGreaterEqual(state["mirror_hits"], 1)
+                    installed_scheme = json.loads((install_base / "v3.0-60fps" / "Soft-Companion-Light" / "Scheme.json").read_text(encoding="utf-8"))
+                    self.assertEqual(installed_scheme["Version"], "9.9.9")
+                    self.assertEqual(ver_file.read_text(encoding="utf-8").strip(), "9.9.9")
+                    self.assertEqual(snap_file.read_bytes(), snap_before, "Update must preserve original backup snapshot")
+                    after_upd = _snapshot_hkcu_values(test_subkey, TRACKED_VALUES)
+                    self.assertEqual(after_upd[""][2], SCHEME_NAMES_60FPS["Soft-Companion-Light"])
+                    self.assertEqual(after_upd["CursorBaseSize"][2], 48)
+                    after_acc = _snapshot_hkcu_values(test_acc_subkey, ["CursorSize"])
+                    self.assertEqual(after_acc["CursorSize"][2], 2)
+
+                    old_folder_res = _run_ps1(
+                        ps1_standalone,
+                        [
+                            "-Action", "CheckUpdate",
+                            "-CheckOnly",
+                            "-UpdateApiUrl", f"http://127.0.0.1:{port}/latest",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                    )
+                    self.assertEqual(old_folder_res.returncode, 0, f"Old folder check failed:\n{old_folder_res.stdout}\n{old_folder_res.stderr}")
+                    self.assertIn("当前已是最新版本（v9.9.9）", old_folder_res.stdout)
+
+                    menu_res = _run_ps1(
+                        ps1_standalone,
+                        [
+                            "-Action", "Menu",
+                            "-UpdateApiUrl", f"http://127.0.0.1:{port}/latest-same",
+                            "-RegistryPath", test_subkey,
+                            "-AccessibilityRegistryPath", test_acc_subkey,
+                            "-SkipReload",
+                        ],
+                        env_ovr,
+                        stdin_text="3\n\n",
+                    )
+                    self.assertEqual(menu_res.returncode, 0, f"Menu check update failed:\n{menu_res.stdout}\n{menu_res.stderr}")
+                    self.assertIn("检查更新", menu_res.stdout)
+                    self.assertIn("当前已是最新版本", menu_res.stdout)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+        finally:
+            _delete_hkcu_tree(test_subkey)
+            _delete_hkcu_tree(test_acc_subkey)
+
     def test_windhawk_v112_sync_encoding_and_compile(self) -> None:
         src_wh_cpp = REPO_ROOT / "windhawk" / "stardust-neko-extra-cursors.wh.cpp"
         src_wh_ps1 = REPO_ROOT / "windhawk" / "Install-WindhawkMod.ps1"
@@ -653,6 +895,11 @@ class TestInstallerAndHygiene(unittest.TestCase):
         self.assertEqual(len(sync_dirs), 10)
 
         root_ps1_bytes = src_root_ps1.read_bytes()
+        self.assertIn(b"$InstallerVersion = '3.3.0'", root_ps1_bytes)
+        for fps_dir in (THEMES_30_DIR, THEMES_60_DIR):
+            for t_name in theme_names:
+                scheme_obj = json.loads((fps_dir / t_name / "Scheme.json").read_text(encoding="utf-8"))
+                self.assertEqual(str(scheme_obj.get("Version")), "3.3.0")
         wh_cpp_bytes = src_wh_cpp.read_bytes()
         wh_ps1_bytes = src_wh_ps1.read_bytes()
         for dest in sync_dirs:

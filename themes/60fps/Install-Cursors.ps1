@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('Install', 'Restore', 'Validate', 'Menu')]
+    [ValidateSet('Install', 'Restore', 'Validate', 'Menu', 'CheckUpdate')]
     [string]$Action = 'Validate',
 
     [ValidateSet('', 'Soft-Companion-Light', 'Soft-Companion-Dark', 'Pure-Sparkle-Light', 'Pure-Sparkle-Dark')]
@@ -20,7 +20,17 @@
 
     [string]$AccessibilityRegistryPath = '',
 
-    [switch]$SkipReload
+    [switch]$SkipReload,
+
+    [switch]$CheckOnly,
+
+    [switch]$Yes,
+
+    [string]$UpdateApiUrl = '',
+
+    [string[]]$UpdateMirrorPrefixes = @(),
+
+    [string]$UpdateAssetUrl = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,6 +85,16 @@ if ([string]::IsNullOrWhiteSpace($localAppData)) {
 }
 $installRoot = Join-Path $localAppData 'Stardust-Neko-Pointers'
 $snapshotPath = Join-Path $installRoot 'previous-pointers.clixml'
+$InstallerVersion = '3.3.0'
+$UpdateApiUrlDefault = 'https://api.github.com/repos/faertong123/Stardust-Neko-Pointers/releases/latest'
+$UpdateWebUrlDefault = 'https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest'
+$UpdateReleasesPageUrl = 'https://github.com/faertong123/Stardust-Neko-Pointers/releases'
+$QuarkPanUrl = 'https://pan.quark.cn/s/b62da75fca55'
+$DefaultMirrorPrefixes = @(
+    'https://gh-proxy.com/',
+    'https://ghproxy.net/',
+    'https://ghfast.top/'
+)
 
 function Get-AssetsRoot([int]$FpsValue) {
     return (Join-Path $installRoot "v3.0-${FpsValue}fps")
@@ -131,6 +151,598 @@ function Get-CurrentCursorBaseSize([string]$CursorRegPath) {
         return 32
     } finally {
         $k.Dispose()
+    }
+}
+
+function ConvertTo-NormalizedVersion([string]$RawVersion) {
+    if ([string]::IsNullOrWhiteSpace($RawVersion)) {
+        return $null
+    }
+    $clean = $RawVersion.Trim() -replace '^[vV]', ''
+    $m = [regex]::Match($clean, '^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$')
+    if ($m.Success) {
+        return [version]("$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)")
+    }
+    $m2 = [regex]::Match($clean, '^(\d+)\.(\d+)(?:[-+].*)?$')
+    if ($m2.Success) {
+        return [version]("$($m2.Groups[1].Value).$($m2.Groups[2].Value).0")
+    }
+    return $null
+}
+
+function Get-ManifestVersion($Manifest) {
+    if ($Manifest) {
+        $verProp = $Manifest.PSObject.Properties['Version']
+        if ($verProp -and $verProp.Value) {
+            $parsed = ConvertTo-NormalizedVersion ([string]$verProp.Value)
+            if ($null -ne $parsed) {
+                return $parsed
+            }
+        }
+    }
+    $fallback = ConvertTo-NormalizedVersion $InstallerVersion
+    if ($null -eq $fallback) {
+        return [version]'0.0.0'
+    }
+    return $fallback
+}
+
+function Get-CurrentKnownVersion($Probe) {
+    $best = $null
+    if ($Probe -and $Probe.Packages) {
+        $sel = $Probe.Packages[$Probe.SelectedTheme]
+        if ($sel -and $sel.Manifest) {
+            $best = Get-ManifestVersion $sel.Manifest
+        }
+    }
+    if ($null -eq $best) {
+        $best = ConvertTo-NormalizedVersion $InstallerVersion
+        if ($null -eq $best) {
+            $best = [version]'0.0.0'
+        }
+    }
+    $verFile = Join-Path $installRoot 'installed-version.txt'
+    if (Test-Path -LiteralPath $verFile -PathType Leaf) {
+        try {
+            $raw = [IO.File]::ReadAllText($verFile, [Text.Encoding]::UTF8).Trim()
+            $instVer = ConvertTo-NormalizedVersion $raw
+            if ($null -ne $instVer -and $instVer -gt $best) {
+                return $instVer
+            }
+        } catch {
+        }
+    }
+    return $best
+}
+
+function Format-VersionLabel([version]$Ver) {
+    return "v$($Ver.Major).$($Ver.Minor).$($Ver.Build)"
+}
+
+function Enable-Tls12 {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch {
+    }
+}
+
+function Invoke-WebTextWithUri([string]$Url, [int]$TimeoutSec = 6) {
+    Enable-Tls12
+    $req = [Net.WebRequest]::Create($Url)
+    $req.Method = 'GET'
+    $req.UserAgent = "Stardust-Neko-Pointers/$InstallerVersion"
+    $req.Accept = 'application/vnd.github+json, application/json, text/html;q=0.9, */*;q=0.5'
+    $req.Timeout = $TimeoutSec * 1000
+    $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $req.AllowAutoRedirect = $true
+    $resp = $req.GetResponse()
+    try {
+        $finalUri = $resp.ResponseUri.AbsoluteUri
+        $stream = $resp.GetResponseStream()
+        $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+        try {
+            $text = $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+        return [pscustomobject]@{ Text = $text; FinalUri = $finalUri }
+    } finally {
+        $resp.Close()
+    }
+}
+
+function Invoke-WebText([string]$Url, [int]$TimeoutSec = 6) {
+    $res = Invoke-WebTextWithUri -Url $Url -TimeoutSec $TimeoutSec
+    return $res.Text
+}
+
+function Get-MirrorPrefixList([string[]]$CustomPrefixes) {
+    $list = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($raw in @($CustomPrefixes)) {
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            continue
+        }
+        foreach ($part in ($raw -split '[;,\r\n]+')) {
+            $p = $part.Trim()
+            if ([string]::IsNullOrWhiteSpace($p)) {
+                continue
+            }
+            if (-not $p.EndsWith('/')) {
+                $p += '/'
+            }
+            if ($seen.Add($p)) {
+                $list.Add($p)
+            }
+        }
+    }
+    return $list.ToArray()
+}
+
+function Get-UpdateMirrorPrefixes {
+    $explicit = @(Get-MirrorPrefixList $UpdateMirrorPrefixes)
+    if ($explicit.Count -gt 0) {
+        return $explicit
+    }
+    $list = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if (-not [string]::IsNullOrWhiteSpace($env:STARDUST_NEKO_MIRROR)) {
+        foreach ($m in @(Get-MirrorPrefixList @($env:STARDUST_NEKO_MIRROR))) {
+            if ($seen.Add($m)) {
+                $list.Add($m)
+            }
+        }
+    }
+    foreach ($m in $DefaultMirrorPrefixes) {
+        if ($seen.Add($m)) {
+            $list.Add($m)
+        }
+    }
+    return $list.ToArray()
+}
+
+function Get-ReleaseMetadata {
+    $prefixes = @(Get-UpdateMirrorPrefixes)
+    $isCustomApi = -not [string]::IsNullOrWhiteSpace($UpdateApiUrl)
+    $apiUrl = if ($isCustomApi) { $UpdateApiUrl.Trim() } else { $UpdateApiUrlDefault }
+
+    $apiCandidates = New-Object System.Collections.Generic.List[string]
+    $apiCandidates.Add($apiUrl)
+    foreach ($p in $prefixes) {
+        $apiCandidates.Add($p + $apiUrl)
+    }
+
+    $lastError = ''
+    foreach ($cand in $apiCandidates) {
+        try {
+            $text = Invoke-WebText -Url $cand -TimeoutSec 6
+            $obj = $text | ConvertFrom-Json
+            if ($obj -and $obj.tag_name) {
+                $ver = ConvertTo-NormalizedVersion ([string]$obj.tag_name)
+                if ($null -eq $ver) {
+                    throw "无法识别版本号：$($obj.tag_name)"
+                }
+                $assets = @()
+                if ($obj.assets) {
+                    foreach ($a in @($obj.assets)) {
+                        $assets += [pscustomobject]@{
+                            Name        = [string]$a.name
+                            DownloadUrl = [string]$a.browser_download_url
+                        }
+                    }
+                }
+                $pageUrl = $UpdateReleasesPageUrl
+                if ($obj.html_url) {
+                    $pageUrl = [string]$obj.html_url
+                }
+                $usedMirror = ''
+                if ($cand -ne $apiUrl) {
+                    $usedMirror = $cand
+                }
+                $bodyText = ''
+                if ($obj.body) {
+                    $bodyText = [string]$obj.body
+                }
+                return [pscustomobject]@{
+                    Tag     = [string]$obj.tag_name
+                    Version = $ver
+                    Body    = $bodyText
+                    Assets  = $assets
+                    PageUrl = $pageUrl
+                    Mirror  = $usedMirror
+                }
+            }
+        } catch {
+            $lastError = $_.Exception.Message
+        }
+    }
+
+    if ($isCustomApi) {
+        throw "检查更新失败：$lastError"
+    }
+
+    $webUrl = $UpdateWebUrlDefault
+    $webCandidates = New-Object System.Collections.Generic.List[string]
+    $webCandidates.Add($webUrl)
+    foreach ($p in $prefixes) {
+        $webCandidates.Add($p + $webUrl)
+    }
+    foreach ($cand in $webCandidates) {
+        try {
+            $res = Invoke-WebTextWithUri -Url $cand -TimeoutSec 6
+            $tag = ''
+            $mUri = [regex]::Match($res.FinalUri, '/releases/tag/([^/?#]+)')
+            if ($mUri.Success) {
+                $tag = [uri]::UnescapeDataString($mUri.Groups[1].Value)
+            }
+            if (-not $tag -and $res.Text) {
+                $mHtml = [regex]::Match($res.Text, '/releases/tag/(v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)')
+                if ($mHtml.Success) {
+                    $tag = $mHtml.Groups[1].Value
+                }
+            }
+            if ($tag) {
+                $ver = ConvertTo-NormalizedVersion $tag
+                if ($null -ne $ver) {
+                    $usedMirror = ''
+                    if ($cand -ne $webUrl) {
+                        $usedMirror = $cand
+                    }
+                    return [pscustomobject]@{
+                        Tag     = $tag
+                        Version = $ver
+                        Body    = ''
+                        Assets  = @()
+                        PageUrl = "$UpdateReleasesPageUrl/tag/$tag"
+                        Mirror  = $usedMirror
+                    }
+                }
+            }
+        } catch {
+            $lastError = $_.Exception.Message
+        }
+    }
+
+    throw "无法连接 GitHub 或镜像获取版本信息（$lastError）。"
+}
+
+function Resolve-UpdateAsset($Release, [int]$FpsValue, [string]$ThemeName, [bool]$Standalone) {
+    if (-not [string]::IsNullOrWhiteSpace($UpdateAssetUrl)) {
+        $trimmed = $UpdateAssetUrl.Trim()
+        return [pscustomobject]@{
+            Name        = [System.IO.Path]::GetFileName($trimmed)
+            DownloadUrl = $trimmed
+        }
+    }
+    $tag = [string]$Release.Tag
+    $fpsText = "${FpsValue}fps"
+    $wantedNames = New-Object System.Collections.Generic.List[string]
+    if ($Standalone -and -not [string]::IsNullOrWhiteSpace($ThemeName)) {
+        $wantedNames.Add("Stardust-Neko-Pointers-$tag-$fpsText-$ThemeName.zip")
+    }
+    $wantedNames.Add("Stardust-Neko-Pointers-$tag-$fpsText-All-Themes.zip")
+
+    foreach ($wn in $wantedNames) {
+        foreach ($a in @($Release.Assets)) {
+            if ($a.Name -ieq $wn -and -not [string]::IsNullOrWhiteSpace($a.DownloadUrl)) {
+                return [pscustomobject]@{ Name = $a.Name; DownloadUrl = $a.DownloadUrl }
+            }
+        }
+    }
+    foreach ($a in @($Release.Assets)) {
+        if ($a.Name -imatch "-${fpsText}-.*\.zip$" -and -not [string]::IsNullOrWhiteSpace($a.DownloadUrl)) {
+            if ($a.Name -imatch 'All-Themes\.zip$') {
+                return [pscustomobject]@{ Name = $a.Name; DownloadUrl = $a.DownloadUrl }
+            }
+            if ($Standalone -and -not [string]::IsNullOrWhiteSpace($ThemeName) -and ($a.Name -imatch [regex]::Escape("-$ThemeName.zip"))) {
+                return [pscustomobject]@{ Name = $a.Name; DownloadUrl = $a.DownloadUrl }
+            }
+        }
+    }
+
+    $fileName = if ($Standalone -and -not [string]::IsNullOrWhiteSpace($ThemeName)) {
+        "Stardust-Neko-Pointers-$tag-$fpsText-$ThemeName.zip"
+    } else {
+        "Stardust-Neko-Pointers-$tag-$fpsText-All-Themes.zip"
+    }
+    $url = "https://github.com/faertong123/Stardust-Neko-Pointers/releases/download/$tag/$fileName"
+    return [pscustomobject]@{ Name = $fileName; DownloadUrl = $url }
+}
+
+function Invoke-DownloadFileWithMirrors([string]$DirectUrl, [string]$DestPath) {
+    $prefixes = @(Get-UpdateMirrorPrefixes)
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $candidates.Add($DirectUrl)
+    foreach ($p in $prefixes) {
+        $candidates.Add($p + $DirectUrl)
+    }
+
+    $lastErr = ''
+    foreach ($cand in $candidates) {
+        try {
+            Enable-Tls12
+            $req = [Net.WebRequest]::Create($cand)
+            $req.Method = 'GET'
+            $req.UserAgent = "Stardust-Neko-Pointers/$InstallerVersion"
+            $req.Timeout = 20000
+            $req.ReadWriteTimeout = 300000
+            $req.AllowAutoRedirect = $true
+            $resp = $req.GetResponse()
+            try {
+                $inStream = $resp.GetResponseStream()
+                $outStream = [System.IO.File]::Open($DestPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try {
+                    $inStream.CopyTo($outStream)
+                } finally {
+                    $outStream.Dispose()
+                }
+            } finally {
+                $resp.Close()
+            }
+            if ((Test-Path -LiteralPath $DestPath -PathType Leaf) -and (Get-Item -LiteralPath $DestPath).Length -gt 0) {
+                $usedMirror = $cand -ne $DirectUrl
+                return [pscustomobject]@{ SourceUrl = $cand; UsedMirror = $usedMirror }
+            }
+            throw '下载的文件为空。'
+        } catch {
+            $lastErr = $_.Exception.Message
+            if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    throw "下载失败（$lastErr）"
+}
+
+function Expand-UpdateZip([string]$ZipPath, [string]$ExtractDir) {
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+    } catch {
+    }
+    [void][System.IO.Directory]::CreateDirectory($ExtractDir)
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        if ($archive.Entries.Count -eq 0) {
+            throw '下载的压缩包为空。'
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $ExtractDir)
+    $scriptPath = Join-Path $ExtractDir 'Install-Cursors.ps1'
+    if (Test-Path -LiteralPath $scriptPath -PathType Leaf) {
+        return $ExtractDir
+    }
+    $dirs = @(Get-ChildItem -LiteralPath $ExtractDir -Directory)
+    if ($dirs.Count -eq 1) {
+        $nested = Join-Path $dirs[0].FullName 'Install-Cursors.ps1'
+        if (Test-Path -LiteralPath $nested -PathType Leaf) {
+            return $dirs[0].FullName
+        }
+    }
+    throw '压缩包里缺少 Install-Cursors.ps1。'
+}
+
+function Get-CurrentInstallState($Probe, [string]$CursorRegPath, [string]$AccRegPath) {
+    $detectedTheme = ''
+    $detectedFps = $null
+    $arrowPath = ''
+    $schemeName = ''
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($CursorRegPath, $false)
+    if ($key) {
+        try {
+            $arrowRaw = $key.GetValue('Arrow', '')
+            if ($null -ne $arrowRaw) {
+                $arrowPath = ([string]$arrowRaw) -replace '/', '\'
+            }
+            $schemeRaw = $key.GetValue('', '')
+            if ($null -ne $schemeRaw) {
+                $schemeName = [string]$schemeRaw
+            }
+        } finally {
+            $key.Dispose()
+        }
+    }
+    if ($arrowPath) {
+        $m = [regex]::Match($arrowPath, 'Stardust-Neko-Pointers\\v3\.0-(30|60)fps\\(Soft-Companion-Light|Soft-Companion-Dark|Pure-Sparkle-Light|Pure-Sparkle-Dark)\\')
+        if ($m.Success) {
+            $detectedFps = [int]$m.Groups[1].Value
+            $detectedTheme = $m.Groups[2].Value
+        }
+    }
+    if (-not $detectedTheme -and $schemeName) {
+        foreach ($t in $allThemes) {
+            if ($schemeName -ieq [string]$schemeDisplayNames60[$t]) {
+                $detectedTheme = $t
+                $detectedFps = 60
+                break
+            }
+            if ($schemeName -ieq [string]$schemeDisplayNames30[$t]) {
+                $detectedTheme = $t
+                $detectedFps = 30
+                break
+            }
+        }
+    }
+    $installed = -not [string]::IsNullOrWhiteSpace($detectedTheme)
+    if (-not $detectedTheme) {
+        if ($Probe -and $Probe.SelectedTheme) {
+            $detectedTheme = [string]$Probe.SelectedTheme
+        } else {
+            $detectedTheme = 'Soft-Companion-Light'
+        }
+    }
+    if ($null -eq $detectedFps) {
+        if ($Probe -and $Probe.EditionFps) {
+            $detectedFps = [int]$Probe.EditionFps
+        } else {
+            $detectedFps = 60
+        }
+    }
+    $curBase = Get-CurrentCursorBaseSize $CursorRegPath
+    $sizeArg = ''
+    if ($curBase -in @(32, 48, 64)) {
+        $sizeArg = "$curBase"
+    }
+    $mode = 'Basic17'
+    if ($CursorRegPath -ieq 'Control Panel\Cursors') {
+        $modKeyPath = 'SOFTWARE\Windhawk\Engine\Mods\local@stardust-neko-extra-cursors'
+        try {
+            $mk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($modKeyPath, $false)
+            if ($mk) {
+                try {
+                    $disabled = $mk.GetValue('Disabled', 0)
+                    if ($null -ne $disabled -and [int]$disabled -eq 0) {
+                        $mode = 'Full32'
+                    }
+                } finally {
+                    $mk.Dispose()
+                }
+            }
+        } catch {
+        }
+    }
+    return [pscustomobject]@{
+        Installed                 = $installed
+        Theme                     = $detectedTheme
+        Fps                       = $detectedFps
+        SizeArg                   = $sizeArg
+        Mode                      = $mode
+        RegistryPath              = $CursorRegPath
+        AccessibilityRegistryPath = $AccRegPath
+    }
+}
+
+function Invoke-CheckAndUpdate($Probe) {
+    $currentVer = Get-CurrentKnownVersion $Probe
+    $currentLabel = Format-VersionLabel $currentVer
+    Write-Host "  当前版本：$currentLabel，正在检查更新..." -ForegroundColor Gray
+
+    $release = Get-ReleaseMetadata
+    $latestVer = [version]$release.Version
+    if ($latestVer -le $currentVer) {
+        Write-Host "  当前已是最新版本（$currentLabel）。" -ForegroundColor Green
+        return
+    }
+
+    $latestTag = [string]$release.Tag
+    Write-Host "  发现新版本：$latestTag（当前 $currentLabel）" -ForegroundColor Cyan
+    if (-not [string]::IsNullOrWhiteSpace($release.Body)) {
+        Write-Host ''
+        $lines = @($release.Body -replace "`r`n", "`n" -split "`n")
+        $shown = 0
+        foreach ($ln in $lines) {
+            if ($shown -ge 25) {
+                Write-Host '  ...（完整说明见发布页）' -ForegroundColor DarkGray
+                break
+            }
+            if ($ln.Trim() -eq '') {
+                continue
+            }
+            Write-Host "  $ln" -ForegroundColor DarkGray
+            $shown++
+        }
+        Write-Host ''
+    }
+
+    $state = Get-CurrentInstallState -Probe $Probe -CursorRegPath $RegistryPath -AccRegPath $effectiveAccPath
+    $fpsForAsset = [int]$state.Fps
+    if ($Probe -and $Probe.EditionFps) {
+        $fpsForAsset = [int]$Probe.EditionFps
+    }
+    $standalone = $false
+    if ($Probe -and $Probe.IsStandalone) {
+        $standalone = [bool]$Probe.IsStandalone
+    }
+    $asset = Resolve-UpdateAsset -Release $release -FpsValue $fpsForAsset -ThemeName ([string]$state.Theme) -Standalone $standalone
+    $directUrl = [string]$asset.DownloadUrl
+    $mirrorPreview = @(Get-UpdateMirrorPrefixes)
+    $mirrorHint = $directUrl
+    if ($mirrorPreview.Count -gt 0 -and $directUrl -match '^https?://(github\.com|api\.github\.com|objects\.githubusercontent\.com)/') {
+        $mirrorHint = $mirrorPreview[0] + $directUrl
+    }
+
+    if ($CheckOnly) {
+        Write-Host "  下载包：$($asset.Name)" -ForegroundColor Gray
+        Write-Host "  发布页：$($release.PageUrl)" -ForegroundColor Gray
+        Write-Host "  下载地址：$directUrl" -ForegroundColor Gray
+        if ($mirrorHint -ne $directUrl) {
+            Write-Host "  国内镜像：$mirrorHint" -ForegroundColor Gray
+        }
+        return
+    }
+
+    $sizeText = '保持当前大小'
+    if ($state.SizeArg) {
+        $sizeText = "$($state.SizeArg)px"
+    }
+    $modeText = if ($state.Mode -eq 'Full32') { '完整 32 件套' } else { '仅基础 17 件套' }
+    Write-Host "  更新后保持当前设置：$($state.Theme) · ${fpsForAsset} FPS · $sizeText · $modeText" -ForegroundColor Gray
+
+    $proceed = $true
+    if (-not $Yes) {
+        $ans = ''
+        try {
+            $ans = [string](Read-Host '  是否下载并更新？[Y/n]')
+        } catch {
+        }
+        $ans = $ans.Trim()
+        if ($ans -match '^(n|no|否)$') {
+            $proceed = $false
+        }
+    }
+    if (-not $proceed) {
+        Write-Host "  已取消。可手动下载：$directUrl" -ForegroundColor Yellow
+        if ($mirrorHint -ne $directUrl) {
+            Write-Host "  国内镜像：$mirrorHint" -ForegroundColor Yellow
+        }
+        Write-Host "  夸克网盘：$QuarkPanUrl" -ForegroundColor Yellow
+        return
+    }
+
+    $workDir = Join-Path $env:TEMP ("Stardust-Neko-Pointers-update-" + [guid]::NewGuid().ToString('N'))
+    [void][System.IO.Directory]::CreateDirectory($workDir)
+    $zipPath = Join-Path $workDir ([string]$asset.Name)
+    $extractDir = Join-Path $workDir 'pkg'
+    try {
+        Write-Host "  正在下载 $($asset.Name)..." -ForegroundColor Cyan
+        $dl = Invoke-DownloadFileWithMirrors -DirectUrl $directUrl -DestPath $zipPath
+        if ($dl.UsedMirror) {
+            Write-Host '  已通过镜像下载完成，正在解压...' -ForegroundColor Cyan
+        } else {
+            Write-Host '  下载完成，正在解压...' -ForegroundColor Cyan
+        }
+        $pkgRoot = Expand-UpdateZip -ZipPath $zipPath -ExtractDir $extractDir
+        $newScript = Join-Path $pkgRoot 'Install-Cursors.ps1'
+        $argList = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $newScript,
+            '-Action', 'Install',
+            '-Theme', [string]$state.Theme,
+            '-Fps', "$fpsForAsset",
+            '-Mode', [string]$state.Mode,
+            '-RegistryPath', [string]$state.RegistryPath
+        )
+        if (-not [string]::IsNullOrWhiteSpace([string]$state.AccessibilityRegistryPath)) {
+            $argList += @('-AccessibilityRegistryPath', [string]$state.AccessibilityRegistryPath)
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$state.SizeArg)) {
+            $argList += @('-Size', [string]$state.SizeArg)
+        }
+        if ($SkipReload) {
+            $argList += '-SkipReload'
+        }
+        & powershell.exe @argList
+        if ($LASTEXITCODE -ne 0) {
+            throw "新版本安装失败（退出码 $LASTEXITCODE）。"
+        }
+        Write-Host "  已更新到 $latestTag。" -ForegroundColor Green
+        if ($state.Mode -eq 'Full32') {
+            Write-Host '  之前已打开的浏览器或桌面软件需要重启一次。' -ForegroundColor Gray
+        }
+    } finally {
+        if (Test-Path -LiteralPath $workDir -PathType Container) {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -602,6 +1214,10 @@ function Invoke-CursorInstall([string]$SelectedTheme, [string]$RequestedFps = ''
 
         Invoke-ReloadPointers
 
+        $pkgVer = Get-ManifestVersion $resolved.Packages[$resolved.SelectedTheme].Manifest
+        $verFile = Join-Path $installRoot 'installed-version.txt'
+        [IO.File]::WriteAllText($verFile, "$($pkgVer.Major).$($pkgVer.Minor).$($pkgVer.Build)", (New-Object System.Text.UTF8Encoding($false)))
+
         $registeredText = $schemeNamesToWrite -join ', '
         $appliedSizeText = if ($null -ne $sizeSpec) { $sizeSpec.Label } else { '保持原大小' }
         return [pscustomobject]@{
@@ -693,6 +1309,10 @@ function Invoke-CursorRestore {
 
         Invoke-ReloadPointers
         Remove-Item -LiteralPath $snapshotPath -Force
+        $verFile = Join-Path $installRoot 'installed-version.txt'
+        if (Test-Path -LiteralPath $verFile -PathType Leaf) {
+            Remove-Item -LiteralPath $verFile -Force -ErrorAction SilentlyContinue
+        }
         return $true
     } catch {
         $failure = $_
@@ -783,6 +1403,28 @@ function Read-MenuSizeChoice([string]$ThemeDisplayLabel) {
     }
 }
 
+if ($Action -eq 'CheckUpdate') {
+    try {
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        $OutputEncoding = [System.Text.Encoding]::UTF8
+    } catch {
+    }
+    $probe = $null
+    try {
+        $probe = Resolve-ThemePackages -BaseRoot $RootDir -RequestedTheme $Theme -RequestedFps $Fps
+    } catch {
+    }
+    try {
+        Invoke-CheckAndUpdate -Probe $probe
+    } catch {
+        Write-Host "  检查更新失败：$($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "  可手动下载：$UpdateReleasesPageUrl" -ForegroundColor Yellow
+        Write-Host "  夸克网盘：$QuarkPanUrl" -ForegroundColor Yellow
+        exit 1
+    }
+    return
+}
+
 if ($Action -eq 'Menu') {
     try {
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -801,10 +1443,11 @@ if ($Action -eq 'Menu') {
 
     $editionFps = [int]$probe.EditionFps
     $editionLabel = Get-EditionLabel -FpsValue $editionFps
+    $currentPkgLabel = Format-VersionLabel (Get-ManifestVersion $probe.Packages[$probe.SelectedTheme].Manifest)
 
     Write-Host ''
     Write-Host '  ===================================================================' -ForegroundColor Magenta
-    Write-Host "   Stardust Neko v3（${editionLabel}）32 枚全动态 Fluent 高清鼠标指针" -ForegroundColor Cyan
+    Write-Host "   Stardust Neko $currentPkgLabel（${editionLabel}）32 枚全动态 Fluent 高清鼠标指针" -ForegroundColor Cyan
     Write-Host '   17 系统原生 + 15 浏览器/Electron 扩展 · 一键安装与无损还原' -ForegroundColor White
     Write-Host '  ===================================================================' -ForegroundColor Magenta
     Write-Host ''
@@ -818,9 +1461,10 @@ if ($Action -eq 'Menu') {
             $themeLabel = Get-SchemeDisplayName -ThemeName $probe.SelectedTheme -FpsValue $editionFps
             Write-Host "  [1] 应用当前这套指针（$themeLabel）" -ForegroundColor Green
             Write-Host '  [2] 一键还原安装前的系统鼠标指针（含原指针大小）' -ForegroundColor Yellow
-            Write-Host '  [3] 退出（不做任何修改）' -ForegroundColor Gray
+            Write-Host '  [3] 检查更新' -ForegroundColor Cyan
+            Write-Host '  [4] 退出（不做任何修改）' -ForegroundColor Gray
             Write-Host ''
-            $choice = (Read-Host '  请输入编号 [1-3] 并按回车').Trim()
+            $choice = (Read-Host '  请输入编号 [1-4] 并按回车').Trim()
             Write-Host ''
             switch ($choice) {
                 '1' {
@@ -845,10 +1489,19 @@ if ($Action -eq 'Menu') {
                     }
                 }
                 '3' {
+                    try {
+                        Invoke-CheckAndUpdate -Probe $probe
+                    } catch {
+                        Write-Host "  检查更新失败：$($_.Exception.Message)" -ForegroundColor Red
+                        Write-Host "  可手动下载：$UpdateReleasesPageUrl" -ForegroundColor Yellow
+                        Write-Host "  夸克网盘：$QuarkPanUrl" -ForegroundColor Yellow
+                    }
+                }
+                '4' {
                     Write-Host '  已退出，未做任何修改。' -ForegroundColor Gray
                 }
                 default {
-                    Write-Host '  输入无效，未做任何修改。请重新双击运行后输入 1-3。' -ForegroundColor Yellow
+                    Write-Host '  输入无效，未做任何修改。请重新双击运行后输入 1-4。' -ForegroundColor Yellow
                 }
             }
         } else {
@@ -857,9 +1510,10 @@ if ($Action -eq 'Menu') {
             Write-Host "  [3] 安装 Pure-Sparkle 浅色版  （浅色 + 弧边四芒星 · ${editionFps} FPS）" -ForegroundColor Cyan
             Write-Host "  [4] 安装 Pure-Sparkle 深色版  （深色 + 弧边四芒星 · ${editionFps} FPS）" -ForegroundColor Magenta
             Write-Host '  [5] 一键还原安装前的系统鼠标指针（含原指针大小）' -ForegroundColor Yellow
-            Write-Host '  [6] 退出（不做任何修改）' -ForegroundColor Gray
+            Write-Host '  [6] 检查更新' -ForegroundColor Cyan
+            Write-Host '  [7] 退出（不做任何修改）' -ForegroundColor Gray
             Write-Host ''
-            $choice = (Read-Host '  请输入编号 [1-6] 并按回车').Trim()
+            $choice = (Read-Host '  请输入编号 [1-7] 并按回车').Trim()
             Write-Host ''
             $pickMap = @{
                 '1' = 'Soft-Companion-Light'
@@ -889,9 +1543,17 @@ if ($Action -eq 'Menu') {
                     Write-Host '  未找到备份记录，当前无需还原。' -ForegroundColor Yellow
                 }
             } elseif ($choice -eq '6') {
+                try {
+                    Invoke-CheckAndUpdate -Probe $probe
+                } catch {
+                    Write-Host "  检查更新失败：$($_.Exception.Message)" -ForegroundColor Red
+                    Write-Host "  可手动下载：$UpdateReleasesPageUrl" -ForegroundColor Yellow
+                    Write-Host "  夸克网盘：$QuarkPanUrl" -ForegroundColor Yellow
+                }
+            } elseif ($choice -eq '7') {
                 Write-Host '  已退出，未做任何修改。' -ForegroundColor Gray
             } else {
-                Write-Host '  输入无效，未做任何修改。请重新双击运行后输入 1-6。' -ForegroundColor Yellow
+                Write-Host '  输入无效，未做任何修改。请重新双击运行后输入 1-7。' -ForegroundColor Yellow
             }
         }
     } catch {
