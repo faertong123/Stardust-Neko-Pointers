@@ -126,6 +126,33 @@ function Hide-WindhawkTrayIcon {
     }
 }
 
+function Remove-WindhawkDesktopShortcut {
+    $candidates = @()
+    foreach ($dir in @(
+        (Join-Path $env:PUBLIC 'Desktop'),
+        (Join-Path $env:USERPROFILE 'Desktop'),
+        ([Environment]::GetFolderPath('CommonDesktopDirectory')),
+        ([Environment]::GetFolderPath('DesktopDirectory'))
+    )) {
+        if (-not [string]::IsNullOrWhiteSpace($dir)) {
+            $lnk = Join-Path $dir 'Windhawk.lnk'
+            if ($candidates -notcontains $lnk) {
+                $candidates += $lnk
+            }
+        }
+    }
+    foreach ($lnk in $candidates) {
+        if (Test-Path -LiteralPath $lnk -PathType Leaf) {
+            try {
+                Remove-Item -LiteralPath $lnk -Force -ErrorAction Stop
+                Write-WhLog "Removed desktop shortcut: $lnk"
+            } catch {
+                Write-WhLog "Remove shortcut warning ($lnk): $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
 function Ensure-WindhawkInstalled {
     if (Test-Path -LiteralPath $Clang -PathType Leaf) {
         return $true
@@ -248,6 +275,7 @@ try {
     if (-not (Ensure-WindhawkInstalled)) {
         throw 'Windhawk is not installed.'
     }
+    Remove-WindhawkDesktopShortcut
     Ensure-WindhawkServiceRunning
 
     if ($Action -eq 'UpdateSettings') {
@@ -338,6 +366,7 @@ try {
 
     Invoke-ApplyModSettings -ExtDir $ExtendedDir -ModVersion $modVer -DllName $dllName
     Hide-WindhawkTrayIcon
+    Remove-WindhawkDesktopShortcut
     Write-WhLog "SUCCESS: $ModId@$modVer ($dllName) active (smooth hot-reload, HideTrayIcon=1)."
     Write-Host "  Windhawk 扩展光标 Mod 已激活（平滑热重载 + 已隐藏托盘图标 · 资源管理器拖拽/分栏实时生效）：$ModId@$modVer" -ForegroundColor Green
     exit 0
