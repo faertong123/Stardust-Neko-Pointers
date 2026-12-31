@@ -13,7 +13,7 @@
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载压缩包（推荐 `Stardust-Neko-Pointers-v3.1.1-60fps-All-Themes.zip`，内含全部 4 套主题；低配置设备可选 `30fps-All-Themes`）。
+1. 前往 [Releases](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载压缩包（推荐 `Stardust-Neko-Pointers-v3.2.0-60fps-All-Themes.zip`，内含全部 4 套主题；低配置设备可选 `30fps-All-Themes`）。
 2. 解压后双击 `Install.cmd`（克隆仓库可直接双击 `Install-60fps.cmd` 或 `Install-30fps.cmd`）。
 3. 选择主题（`1–4`：`Soft-Companion` 浅/深、`Pure-Sparkle` 浅/深）。
 4. 选择指针大小：`[1] 32px`、`[2] 48px`、`[3] 64px`、`[4] 保持当前`。
@@ -53,6 +53,10 @@
 </details>
 
 ## 更新记录
+
+### v3.2.0
+
+修复了 Chrome 中键自动滚动时，圆圈和方向指针没有换成主题样式的问题。
 
 ### v3.1.1
 

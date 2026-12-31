@@ -608,15 +608,21 @@ class TestInstallerAndHygiene(unittest.TestCase):
             asset = THEMES_60_DIR / "Soft-Companion-Light" / "Extended" / "ext-grab.ani"
             result = subprocess.run([str(exe), str(asset)], capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            roots = [Path(os.environ[name]) for name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if name in os.environ]
+            chrome_dlls = [p for root in roots for p in (root / "Google/Chrome/Application").glob("[0-9]*.*.*.*/chrome.dll")]
+            if chrome_dlls:
+                chrome_dll = max(chrome_dlls, key=lambda p: tuple(map(int, p.parent.name.split("."))))
+                pan = subprocess.run([str(exe), "--chrome-pan", str(chrome_dll)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(pan.returncode, 0, pan.stdout + pan.stderr)
 
-    def test_windhawk_v111_sync_encoding_and_compile(self) -> None:
+    def test_windhawk_v112_sync_encoding_and_compile(self) -> None:
         src_wh_cpp = REPO_ROOT / "windhawk" / "stardust-neko-extra-cursors.wh.cpp"
         src_wh_ps1 = REPO_ROOT / "windhawk" / "Install-WindhawkMod.ps1"
         src_root_ps1 = ROOT_PS1
 
         cpp_text = src_wh_cpp.read_text(encoding="utf-8")
         for token in (
-            "@version         1.1.1",
+            "@version         1.1.2",
             "ole32.dll",
             "comctl32.dll",
             "explorerframe.dll",
@@ -663,7 +669,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
             self.assertTrue(versions, f"No Windhawk Engine version dir found under {engine_base}")
             engine_dir = versions[-1]
             mod_id = "local@stardust-neko-extra-cursors"
-            mod_ver = "1.1.1"
+            mod_ver = "1.1.2"
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 for sub, triple in (("64", "x86_64-w64-mingw32"), ("32", "i686-w64-mingw32")):

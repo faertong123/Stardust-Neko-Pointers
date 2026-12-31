@@ -2,7 +2,7 @@
 // @id              stardust-neko-extra-cursors
 // @name            Stardust Neko Extra Cursors (Chromium, Explorer & OLE Drag-Drop)
 // @description     Replaces Chromium/Electron hardcoded CSS & autoscroll cursors AND Windows OLE drag-and-drop (ole32.dll) / Explorer & Win32 splitter & autoscroll cursors (comctl32.dll, explorerframe.dll) with Stardust Neko Pointers 60fps/30fps .ani files. Based on Chromium Cursor Remap & ai-chan-pixel-cursors (MIT).
-// @version         1.1.1
+// @version         1.1.2
 // @author          StardustNekoPointers (based on mazany & 114514Qwe-hue, MIT)
 // @include         *
 // @compilerOptions -lgdi32 -luser32 -ladvapi32
@@ -856,6 +856,39 @@ static CursorKind MapSystemModuleCursor(const wchar_t* baseName, WORD resId, boo
     return CursorKind::Unknown;
 }
 
+static CursorKind ClassifyAutoscrollFingerprint(const CursorFingerprint& fp) {
+    if (fp.canvasW != kCanonicalCursorSize || fp.canvasH != kCanonicalCursorSize) {
+        return CursorKind::Unknown;
+    }
+    // Chromium's current bundled panning artwork differs from Windows' stock cursors.
+    static constexpr KnownCursor kBundledPanCursors[] = {
+        {0xF8FF535D, 16, 16, CursorKind::PanRight},  // East
+        {0xCAECBC0C, 16, 16, CursorKind::PanCenter}, // Middle
+        {0x3A8CA954, 16, 16, CursorKind::PanCenter}, // Middle horizontal
+        {0x7B00078C, 16, 16, CursorKind::PanCenter}, // Middle vertical
+        {0x9F53EE0A, 16, 16, CursorKind::PanUp},     // North
+        {0x1E18A74C, 16, 16, CursorKind::PanUp},     // Northeast
+        {0xE47D9568, 16, 16, CursorKind::PanUp},     // Northwest
+        {0x938FF2B1, 16, 16, CursorKind::PanDown},   // South
+        {0x2B27B049, 16, 16, CursorKind::PanDown},   // Southeast
+        {0xD666C936, 16, 16, CursorKind::PanDown},   // Southwest
+        {0xBE9AFB5A, 16, 16, CursorKind::PanLeft},   // West
+    };
+    for (const auto& ref : kBundledPanCursors) {
+        if (ref.hash == fp.pixelHashMagenta && ref.hotspotX == fp.hotspotX && ref.hotspotY == fp.hotspotY) {
+            return ref.type;
+        }
+    }
+    for (const auto& ref : g_panRefCursors) {
+        if (ref.hash == fp.pixelHashMagenta &&
+            std::abs(ref.hotspotX - fp.hotspotX) <= 2 &&
+            std::abs(ref.hotspotY - fp.hotspotY) <= 2) {
+            return ref.type;
+        }
+    }
+    return CursorKind::Unknown;
+}
+
 static CursorKind ClassifyResourceCursor(HMODULE module, LPCWSTR name, uint32_t& hash) {
     HCURSOR canonical = static_cast<HCURSOR>(LoadImageW(
         module, name, IMAGE_CURSOR, kCanonicalCursorSize, kCanonicalCursorSize, 0));
@@ -879,15 +912,9 @@ static CursorKind ClassifyResourceCursor(HMODULE module, LPCWSTR name, uint32_t&
             return known.type;
         }
     }
-    for (const auto& ref : g_panRefCursors) {
-        if (ref.hash == fp.pixelHashMagenta &&
-            std::abs(ref.hotspotX - fp.hotspotX) <= 2 &&
-            std::abs(ref.hotspotY - fp.hotspotY) <= 2) {
-            hash = fp.pixelHashMagenta;
-            return ref.type;
-        }
-    }
-    return CursorKind::Unknown;
+    const auto pan = ClassifyAutoscrollFingerprint(fp);
+    if (pan != CursorKind::Unknown) hash = fp.pixelHashMagenta;
+    return pan;
 }
 
 static CursorKind ClassifyCursor(HCURSOR hCursor, bool allowPixelHash) {
@@ -917,10 +944,19 @@ static CursorKind ClassifyCursor(HCURSOR hCursor, bool allowPixelHash) {
             type = ClassifyResourceCursor(
                 module, info.wResID ? MAKEINTRESOURCEW(info.wResID) : info.szResName, hash);
         }
+        if (type == CursorKind::Unknown && !module) {
+            // A resource-only module can leave an opaque identifier, not a DLL path.
+            // Match the exact panning artwork on the live handle in that case.
+            CursorFingerprint fp{};
+            if (ComputeFingerprint(hCursor, fp)) {
+                type = ClassifyAutoscrollFingerprint(fp);
+                hash = fp.pixelHashMagenta;
+            }
+        }
         std::wstring resource = info.wResID ? L"#" + std::to_wstring(info.wResID)
                                             : std::wstring(info.szResName);
         Wh_Log(L"cursor %p: %s %s hash=0x%08X -> %s", hCursor, info.szModName,
-               resource.c_str(), hash, module ? CursorKindName(type) : L"module not loaded");
+               resource.c_str(), hash, CursorKindName(type));
         return type;
     }
     return CursorKind::Unknown;
@@ -1339,9 +1375,9 @@ BOOL Wh_ModInit() {
         InitAutoscrollReferences();
         g_settings = LoadSettings();
         g_settingsLoaded.store(true, std::memory_order_release);
-        Wh_Log(L"Stardust Neko Extra Cursors v1.1.1 active in Chromium main process");
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.2 active in Chromium main process");
     } else {
-        Wh_Log(L"Stardust Neko Extra Cursors v1.1.1 active in GUI/Explorer lazy mode");
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.2 active in GUI/Explorer lazy mode");
     }
     return TRUE;
 }
