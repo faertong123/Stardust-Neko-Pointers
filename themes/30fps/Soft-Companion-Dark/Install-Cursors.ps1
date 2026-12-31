@@ -89,9 +89,9 @@ function Get-SchemeDisplayName([string]$ThemeName, [int]$FpsValue) {
 
 function Get-EditionLabel([int]$FpsValue) {
     if ($FpsValue -eq 60) {
-        return '60 FPS 丝滑高刷版'
+        return '60 FPS 版'
     }
-    return '30 FPS 经典轻量版'
+    return '30 FPS 版'
 }
 
 function Resolve-SizeSpec([string]$SizeInput) {
@@ -759,7 +759,7 @@ function Read-MenuSizeChoice([string]$ThemeDisplayLabel) {
     Write-Host ''
     Write-Host '  请选择指针大小：' -ForegroundColor White
     Write-Host '  [1] 标准 / 小号（32px · Windows 1 档，经典清爽）' -ForegroundColor Green
-    Write-Host '  [2] 适中 / 中号（48px · Windows 2 档，看清小Gem头像推荐）' -ForegroundColor Cyan
+    Write-Host '  [2] 适中 / 中号（48px · Windows 2 档，推荐）' -ForegroundColor Cyan
     Write-Host '  [3] 大号 / 醒目（64px · Windows 3 档，2K/4K 大屏推荐）' -ForegroundColor Magenta
     Write-Host '  [4] 保持当前系统大小不变（直接回车默认）' -ForegroundColor Gray
     Write-Host '  [0] 取消（不做任何修改）' -ForegroundColor DarkGray
@@ -852,10 +852,10 @@ if ($Action -eq 'Menu') {
                 }
             }
         } else {
-            Write-Host "  [1] 安装 Soft-Companion 浅色版（Fluent 瓷白 + 无白边小Gem · ${editionFps} FPS）" -ForegroundColor Green
-            Write-Host "  [2] 安装 Soft-Companion 深色版（Fluent 深空紫黑 + 无白边小Gem · ${editionFps} FPS）" -ForegroundColor DarkCyan
-            Write-Host "  [3] 安装 Pure-Sparkle 浅色版  （Fluent 瓷白 + 弧边四芒星 · ${editionFps} FPS）" -ForegroundColor Cyan
-            Write-Host "  [4] 安装 Pure-Sparkle 深色版  （Fluent 深空紫黑 + 弧边四芒星 · ${editionFps} FPS）" -ForegroundColor Magenta
+            Write-Host "  [1] 安装 Soft-Companion 浅色版（浅色 + 双子星猫娘 · ${editionFps} FPS）" -ForegroundColor Green
+            Write-Host "  [2] 安装 Soft-Companion 深色版（深色 + 双子星猫娘 · ${editionFps} FPS）" -ForegroundColor DarkCyan
+            Write-Host "  [3] 安装 Pure-Sparkle 浅色版  （浅色 + 弧边四芒星 · ${editionFps} FPS）" -ForegroundColor Cyan
+            Write-Host "  [4] 安装 Pure-Sparkle 深色版  （深色 + 弧边四芒星 · ${editionFps} FPS）" -ForegroundColor Magenta
             Write-Host '  [5] 一键还原安装前的系统鼠标指针（含原指针大小）' -ForegroundColor Yellow
             Write-Host '  [6] 退出（不做任何修改）' -ForegroundColor Gray
             Write-Host ''

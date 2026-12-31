@@ -15,7 +15,7 @@
 
 Adapted under MIT License from [chromium-cursor-remap](https://github.com/mazany) and [ai-chan-pixel-cursors](https://github.com/114514Qwe-hue/ai-chan-pixel-cursors).
 
-Enables all **15 extended 60fps/30fps animated cursors** inside Chrome, Edge, VS Code, Antigravity, and other Chromium/Electron/CEF apps:
+Enables all **15 extended 60fps/30fps animated cursors** inside Chrome, Edge, VS Code, and other Chromium/Electron/CEF apps:
 - Autoscroll: `PanCenter`, `PanUp`, `PanDown`, `PanLeft`, `PanRight`
 - Dragging: `Grab`, `Grabbing`
 - Resize / Table / Text: `ColResize`, `RowResize`, `Cell`, `VerticalText`

@@ -106,8 +106,8 @@ def generate_preview_banner(theme_dir: Path, scheme: dict, *, out_dir: Path | No
     f_role = _load_font(13, bold=False)
 
     draw.text((56, 38), f"Stardust Neko v3 / {theme_name}", fill=ink_main, font=f_title)
-    desc_cn = "圆润小Gem头像伴侣版 · 32枚全动态 60 FPS" if family == "Soft-Companion" else "纯净弧边 Gemini 四芒星版 · 32枚全动态 60 FPS"
-    mode_cn = "深空紫黑主题" if surface == "dark" else "瓷白浅色主题"
+    desc_cn = "双子星猫娘伴侣版 · 32 枚动态样式" if family == "Soft-Companion" else "弧边四芒星版 · 32 枚动态样式"
+    mode_cn = "深色主题" if surface == "dark" else "浅色主题"
     draw.text((58, 96), f"{mode_cn}  ·  {desc_cn}  ·  17 系统 + 15 Windhawk 扩展", fill=ink_muted, font=f_sub)
 
     swatches = (sp.fill_start, sp.rim, sp.sparkle_c0, sp.sparkle_c1, sp.sparkle_c2, sp.gold_c0, sp.no_c0)
@@ -134,7 +134,7 @@ def generate_preview_banner(theme_dir: Path, scheme: dict, *, out_dir: Path | No
             draw.text((cx, cy + 78), role, fill=txt_main, font=f_label, anchor="mm")
             draw.text((cx, cy + 100), ROLE_LABELS[role], fill=txt_sub, font=f_role, anchor="mm")
 
-    draw.text((58, h - 54), "全 32 枚连续丝滑动态 (.ani)  ·  32/48/64/96 px 多分辨率  ·  主力 60 FPS（另附 30 FPS）", fill=ink_muted, font=f_sub)
+    draw.text((58, h - 54), "32 枚动态 .ani  ·  32/48/64/96 px 多分辨率  ·  提供 60 / 30 FPS 版本", fill=ink_muted, font=f_sub)
     dest = out_dir if out_dir is not None else theme_dir
     dest.mkdir(parents=True, exist_ok=True)
     out_path = dest / "Preview.png"
@@ -165,7 +165,7 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict, *, out_dir: Path
 
     total_roles = len(roles_map) + len(ext_map)
     draw.text((48, 28), f"Stardust Neko v3 / {theme_name}", fill=ink_main, font=f_title)
-    draw.text((50, 80), f"{total_roles} 枚全动态 (.ani) · {fps_val} FPS 连续丝滑 · 左 #FFFFFF / 右 #111111 · 64px", fill=ink_muted, font=f_sub)
+    draw.text((50, 80), f"{total_roles} 枚动态 .ani · {fps_val} FPS · 左 #FFFFFF / 右 #111111 · 64px", fill=ink_muted, font=f_sub)
 
     def _draw_card(x0: int, y0: int, card_w: int, card_h: int, role: str, rel_path: str, is_ext: bool) -> None:
         x1, y1 = x0 + card_w, y0 + card_h
@@ -200,15 +200,15 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict, *, out_dir: Path
     y0 = start_y + row * (card_h + gap_y)
     x1, y1 = x0 + card_w, y0 + card_h
     draw.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=16, fill=(43, 29, 72, 255), outline=(126, 87, 214, 255), width=2)
-    draw.text((x0 + 18, y0 + 20), "V3.0.0 SPEC", fill=(95, 228, 255), font=f_tag)
+    draw.text((x0 + 18, y0 + 20), "SPEC", fill=(95, 228, 255), font=f_tag)
     lines = (
         f"Theme: {family}",
         f"Surface: {surface.title()}",
-        f"Total: {total_roles} Full ANI",
+        f"Total: {total_roles} ANI",
         "Native: 17 Windows",
         f"Extended: {len(ext_map)} Windhawk",
-        f"Rate: {fps_val} FPS Smooth",
-        "Zero Frozen Holds",
+        f"Rate: {fps_val} FPS",
+        "Format: RIFF ANI",
         "Sizes: 32/48/64/96 px",
     )
     ly = y0 + 46
@@ -218,7 +218,7 @@ def generate_windows_roles_sheet(theme_dir: Path, scheme: dict, *, out_dir: Path
 
     if ext_map:
         sec2_y = start_y + 3 * (card_h + gap_y) + 26
-        draw.text((48, sec2_y), "Windhawk 扩展 15 角色（Chrome / Edge / VS Code / Electron 全接管）", fill=ink_main, font=f_sec)
+        draw.text((48, sec2_y), "Windhawk 扩展 15 角色（浏览器 / Electron / 资源管理器）", fill=ink_main, font=f_sec)
         e_cols, e_gap_x, e_gap_y = 5, 18, 16
         e_card_w = (w - 2 * margin_x - (e_cols - 1) * e_gap_x) // e_cols
         e_start_y = sec2_y + 38
