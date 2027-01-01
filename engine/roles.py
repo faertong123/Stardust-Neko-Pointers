@@ -34,6 +34,7 @@ from engine.motion import (
     MotionTimeline,
     build_curious_tilt_timeline,
     build_excited_bounce_timeline,
+    build_forward_loop_timeline,
     build_gentle_breathe_timeline,
     build_hiss_timeline,
     build_idle_blink_timeline,
@@ -849,7 +850,7 @@ def _draw_zoom_lens(
 
     d_inner = sd_circle(px, py, cx, cy, max(0.02, r - thick * 0.6))
     lens_tint = "#ede8ff" if surface == "light" else "#241d3c"
-    canvas.paint_mask(canvas.to_px(d_inner), lens_tint, alpha=0.52)
+    canvas.paint_mask(canvas.to_px(d_inner), lens_tint, alpha=0.76)
 
     grad = _primary_grad(canvas, cx - r, cy - r, r * 2.8, surface)
     _paint_primary(canvas, canvas.to_px(d_glass), grad, surface, rim_factor=1.12, shadow_factor=0.92)
@@ -859,7 +860,11 @@ def _draw_zoom_lens(
     d_sym = sd_capsule(px, py, cx - bar_half, cy, cx + bar_half, cy, bar_t)
     if is_in:
         d_sym = np.minimum(d_sym, sd_capsule(px, py, cx, cy - bar_half, cx, cy + bar_half, bar_t))
-    canvas.paint_mask(canvas.to_px(d_sym), sp.line_fill_start if is_in else sp.gold_c0, alpha=0.96)
+    if surface == "light":
+        sym_col = "#221738" if is_in else "#7C2D12"
+    else:
+        sym_col = "#F8F5FF" if is_in else "#FFE678"
+    canvas.paint_mask(canvas.to_px(d_sym), sym_col, alpha=0.98)
 
 
 def _draw_copy_badge(canvas: Canvas, cx: float, cy: float, *, scale: float = 1.0, pulse: float = 0.0, surface: str = "light") -> None:
@@ -1167,6 +1172,22 @@ def _draw_sparkle_vortex(
 def build_role_timeline(theme: str, role: str, *, fps: int = BASE_FPS) -> MotionTimeline:
     """Return a calm, razor-sharp, zero-jelly continuous animation timeline for ALL 32 roles."""
     family, _ = theme_parts(theme)
+
+    if family == "Soft-Companion" and role in (
+        "SizeNS",
+        "SizeWE",
+        "SizeNWSE",
+        "SizeNESW",
+        "SizeAll",
+        "ColResize",
+        "RowResize",
+        "Grabbing",
+        "Grab",
+        "Person",
+        "Pin",
+        "Copy",
+    ):
+        return build_forward_loop_timeline(total_30=36, fps=fps)
 
     if role == "Arrow":
         return build_sparkle_idle_timeline(fps=fps) if family == "Pure-Sparkle" else build_idle_blink_timeline(fps=fps)
@@ -1511,9 +1532,11 @@ def _draw_cat_paws_overlay(
 def _draw_sweat_drop_overlay(overlay: Canvas, x: float, y: float, *, fall_t: float, scale: float = 1.0) -> None:
     """Glossy cyan anime sweat teardrop smoothly sliding downward."""
     px, py = overlay.nx, overlay.ny
-    t = float(fall_t) % 1.0
-    dy = t * 0.092 * scale
-    fade = max(0.55, math.sin(math.pi * t))
+    t = max(0.0, min(1.0, float(fall_t)))
+    fade = min(1.0, t / 0.16) * min(1.0, (1.0 - t) / 0.24)
+    if fade <= 0.01:
+        return
+    dy = (0.45 * t + 0.55 * t * t) * 0.105 * scale
     sy = y + dy
     r = 0.036 * scale
     d_body = sd_circle(px, py, x, sy + r * 0.35, r)
@@ -1539,10 +1562,13 @@ def _draw_sweat_drop_overlay(overlay: Canvas, x: float, y: float, *, fall_t: flo
 def _draw_floating_heart_overlay(overlay: Canvas, x: float, y: float, *, rise_t: float, scale: float = 1.0) -> None:
     """Plump rose-pink heart drifting upward smoothly beside 小Gem's ear."""
     px, py = overlay.nx, overlay.ny
-    t = float(rise_t) % 1.0
-    hy = y - t * 0.09 * scale
-    hx = x + math.sin(t * math.pi * 2.0) * 0.015 * scale
-    pulse = 0.78 + 0.32 * math.sin(math.pi * t)
+    t = max(0.0, min(1.0, float(rise_t)))
+    fade = min(1.0, t / 0.18) * min(1.0, (1.0 - t) / 0.24)
+    if fade <= 0.01:
+        return
+    hy = y - t * 0.095 * scale
+    hx = x + math.sin(t * math.pi * 2.0) * 0.014 * scale
+    pulse = 0.72 + 0.34 * math.sin(math.pi * t)
     r = 0.036 * scale * pulse
     d_l = sd_circle(px, py, hx - r * 0.48, hy - r * 0.22, r * 0.56)
     d_r = sd_circle(px, py, hx + r * 0.48, hy - r * 0.22, r * 0.56)
@@ -1551,6 +1577,7 @@ def _draw_floating_heart_overlay(overlay: Canvas, x: float, y: float, *, rise_t:
     overlay.paint_sdf_element(
         overlay.to_px(d_h),
         "#ff6b9d",
+        alpha=fade,
         rim_w=max(0.55, _stroke_rim_w(overlay.size, factor=0.58)),
         halo_w=0.0,
         rim_color="#6b1d3d",
@@ -1561,7 +1588,7 @@ def _draw_floating_heart_overlay(overlay: Canvas, x: float, y: float, *, rise_t:
         companion=False,
     )
     d_glint = sd_circle(px, py, hx - r * 0.38, hy - r * 0.36, r * 0.20)
-    overlay.paint_mask(overlay.to_px(d_glint), "#fff0f6", alpha=0.90)
+    overlay.paint_mask(overlay.to_px(d_glint), "#fff0f6", alpha=0.90 * fade)
 
 
 def _draw_glasses_glint_overlay(overlay: Canvas, av_cx: float, av_cy: float, av_ratio: float, *, sweep_t: float) -> None:
@@ -1629,20 +1656,26 @@ def _draw_post_avatar_props(rgba: np.ndarray, theme: str, role: str, pose: Compa
         has_prop = True
     elif role == "Pin":
         # Expanding vivid lavender location radar ring
-        r_ring = 0.068 + 0.082 * p
-        d_r = np.abs(sd_circle(overlay.nx, overlay.ny, 0.585, 0.215, r_ring)) - 0.015
-        overlay.paint_mask(overlay.to_px(d_r), "#8b5cf6" if surface == "light" else "#c4b5fd", alpha=(1.0 - p * 0.62) * 0.92)
-        has_prop = True
+        t = max(0.0, min(1.0, m))
+        fade = min(1.0, t / 0.14) * ((1.0 - t) ** 1.25)
+        if fade > 0.01:
+            r_ring = 0.062 + 0.095 * t
+            d_r = np.abs(sd_circle(overlay.nx, overlay.ny, 0.585, 0.215, r_ring)) - 0.015
+            overlay.paint_mask(overlay.to_px(d_r), "#8b5cf6" if surface == "light" else "#c4b5fd", alpha=fade * 0.92)
+            has_prop = True
     elif role == "Copy":
         # Translucent floating emerald mini '+' echo rising up-right from copy badge
-        ex = 0.64 + 0.05 * p
-        ey = 0.17 - 0.06 * p
-        d_e = np.minimum(
-            sd_capsule(overlay.nx, overlay.ny, ex - 0.042, ey, ex + 0.042, ey, 0.013),
-            sd_capsule(overlay.nx, overlay.ny, ex, ey - 0.042, ex, ey + 0.042, 0.013),
-        )
-        overlay.paint_mask(overlay.to_px(d_e), "#22c55e" if surface == "light" else "#4ade80", alpha=(1.0 - p * 0.52) * 0.94)
-        has_prop = True
+        t = max(0.0, min(1.0, m))
+        fade = math.sin(math.pi * t)
+        if fade > 0.02:
+            ex = 0.63 + 0.06 * t
+            ey = 0.19 - 0.07 * t
+            d_e = np.minimum(
+                sd_capsule(overlay.nx, overlay.ny, ex - 0.042, ey, ex + 0.042, ey, 0.013),
+                sd_capsule(overlay.nx, overlay.ny, ex, ey - 0.042, ex, ey + 0.042, 0.013),
+            )
+            overlay.paint_mask(overlay.to_px(d_e), "#22c55e" if surface == "light" else "#4ade80", alpha=fade * 0.94)
+            has_prop = True
     elif role == "PanUp":
         _draw_speed_wind_lines_overlay(overlay, 0.34, 0.34, angle=0.0, phase=m, surface=surface)
         has_prop = True
@@ -1801,7 +1834,7 @@ def build_theme(
         )
 
     scheme = {
-        "Version": "3.3.0",
+        "Version": "4.0.0",
         "Theme": theme,
         "Fps": int(fps),
         "Roles": {role: role_map[role] for role in CANONICAL_ROLES},
@@ -1863,7 +1896,7 @@ def build_theme_editions(
 
     for fps, tdir in edition_dirs.items():
         scheme = {
-            "Version": "3.3.0",
+            "Version": "4.0.0",
             "Theme": theme,
             "Fps": int(fps),
             "Roles": {role: role_map[role] for role in CANONICAL_ROLES},

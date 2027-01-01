@@ -475,6 +475,107 @@ class TestContrastAndVisualQuality(unittest.TestCase):
                         f"Avatar sprite ({surface}) has white sticker halo residue: ratio={white_halo_ratio:.3f}",
                     )
 
+    def test_soft_companion_directional_props_move_forward_only(self) -> None:
+        from engine.roles import build_role_timeline
+
+        directional_roles = (
+            "SizeNS",
+            "SizeWE",
+            "SizeNWSE",
+            "SizeNESW",
+            "SizeAll",
+            "ColResize",
+            "RowResize",
+            "Grabbing",
+            "Person",
+            "Pin",
+            "Copy",
+        )
+        for role in directional_roles:
+            with self.subTest(role=role):
+                tl = build_role_timeline("Soft-Companion-Light", role, fps=60)
+                offsets = [tl.frames[idx].motion_offset for idx in tl.seq]
+                self.assertGreaterEqual(len(offsets), 20)
+                for val in offsets:
+                    self.assertGreaterEqual(val, 0.0)
+                    self.assertLess(val, 1.0)
+                for a, b in zip(offsets, offsets[1:]):
+                    self.assertGreater(b, a, f"{role} motion_offset did not strictly increase: {a} -> {b}")
+
+        for theme_name in ("Soft-Companion-Light", "Soft-Companion-Dark"):
+            ani_path = THEMES_DIR / "60fps" / theme_name / "Motions" / "role-size-we.ani"
+            with self.subTest(theme=theme_name, file=ani_path.name):
+                frames = _extract_ani_frames(ani_path.read_bytes())
+                self.assertGreaterEqual(len(frames), 20)
+
+                def _sweat_cy(frame_bytes: bytes) -> tuple[int, float | None]:
+                    rows, _ = _decode_cur_size(frame_bytes, 64)
+                    ys = [
+                        y
+                        for y, row in enumerate(rows)
+                        for x, (r, g, b, a) in enumerate(row)
+                        if x >= 32 and r < 110 and g > 170 and b > 200 and a >= 100
+                    ]
+                    if not ys:
+                        return 0, None
+                    return len(ys), sum(ys) / len(ys)
+
+                count0, _ = _sweat_cy(frames[0])
+                self.assertEqual(count0, 0, f"{theme_name} frame 0 should have no lingering sweat drop (found {count0} px)")
+
+                visible_cys: list[float] = []
+                for fb in frames:
+                    cnt, cy = _sweat_cy(fb)
+                    if cnt >= 6 and cy is not None:
+                        visible_cys.append(cy)
+
+                self.assertGreaterEqual(
+                    len(visible_cys),
+                    15,
+                    f"{theme_name} expected >=15 frames with visible sweat drop, got {len(visible_cys)}",
+                )
+                for prev_y, cur_y in zip(visible_cys, visible_cys[1:]):
+                    self.assertGreaterEqual(
+                        cur_y,
+                        prev_y - 0.6,
+                        f"{theme_name} sweat drop moved backward: {prev_y:.2f} -> {cur_y:.2f}",
+                    )
+                travel = max(visible_cys) - min(visible_cys)
+                self.assertGreaterEqual(
+                    travel,
+                    3.0,
+                    f"{theme_name} sweat drop travel too small: {travel:.2f}px",
+                )
+
+    def test_zoom_in_out_symbols_have_clear_lens_contrast(self) -> None:
+        for theme_name in THEME_NAMES:
+            is_soft = theme_name.startswith("Soft-Companion")
+            cx, cy = (0.30, 0.30) if is_soft else (0.42, 0.42)
+            scale = 1.04 if is_soft else 1.38
+            sx = int(round(cx * 64))
+            sy = int(round(cy * 64))
+            diag_off = int(round(0.050 * scale * 64))
+
+            for role, fname in (("ZoomIn", "ext-zoom-in.ani"), ("ZoomOut", "ext-zoom-out.ani")):
+                asset = THEMES_DIR / "60fps" / theme_name / "Extended" / fname
+                rows, _ = load_role_rgba(asset, 64)
+                sym_px = rows[sy][sx]
+                lens_samples = [
+                    rows[sy + dy][sx + dx]
+                    for dx, dy in ((-diag_off, -diag_off), (diag_off, -diag_off), (-diag_off, diag_off), (diag_off, diag_off))
+                ]
+                for bg_name, bg in (("#FFFFFF", WHITE_BG), ("#111111", DARK_BG)):
+                    sym_rgb = composite_over(sym_px, bg)
+                    lens_rgbs = [composite_over(px, bg) for px in lens_samples]
+                    avg_lens = tuple(sum(c[i] for c in lens_rgbs) / len(lens_rgbs) for i in range(3))
+                    ratio = wcag_contrast(sym_rgb, avg_lens)
+                    with self.subTest(theme=theme_name, role=role, bg=bg_name):
+                        self.assertGreaterEqual(
+                            ratio,
+                            3.0,
+                            f"{theme_name}/{role} on {bg_name}: symbol {sym_px} vs lens {lens_samples} WCAG={ratio:.2f} < 3.0",
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

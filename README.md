@@ -13,7 +13,7 @@
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载压缩包（推荐 `Stardust-Neko-Pointers-v3.3.0-60fps-All-Themes.zip`，内含全部 4 套主题；低配置设备可选 `30fps-All-Themes`）。
+1. 前往 [Releases](https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest) 下载压缩包（推荐 `Stardust-Neko-Pointers-v4.0.0-60fps-All-Themes.zip`，内含全部 4 套主题；低配置设备可选 `30fps-All-Themes`）。
 2. 解压后双击 `Install.cmd`（克隆仓库可直接双击 `Install-60fps.cmd` 或 `Install-30fps.cmd`）。
 3. 选择主题（`1–4`：`Soft-Companion` 浅/深、`Pure-Sparkle` 浅/深）。
 4. 选择指针大小：`[1] 32px`、`[2] 48px`、`[3] 64px`、`[4] 保持当前`。
@@ -53,6 +53,12 @@
 </details>
 
 ## 更新记录
+
+### v4.0.0
+
+- 修复完整 32 件套在部分后台进程中占用过多系统句柄，导致 Chrome 无法启动或任务栏图标变白变空的问题（Windhawk 扩展改为按光标类型按需加载、卸载时正确释放句柄，并跳过无窗口后台子进程）。
+- 修复伴侣版拖拽、缩放与调整尺寸指针里，汗滴、爱心、波纹与加号等动态元素来回倒放或在结尾闪烁的问题。
+- 提高浅色与深色主题中放大镜、缩小镜 `+` / `-` 符号的对比度，在亮色与暗色背景上都更容易辨认。
 
 ### v3.3.0
 

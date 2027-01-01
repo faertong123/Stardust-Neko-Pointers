@@ -263,6 +263,28 @@ def build_resize_pulse_timeline(*, fps: int = BASE_FPS) -> MotionTimeline:
     return build_gentle_breathe_timeline(n_half_30=19, fps=fps)
 
 
+def build_forward_loop_timeline(*, total_30: int = 36, fps: int = BASE_FPS) -> MotionTimeline:
+    """Continuous 0 -> 1 forward loop (no ping-pong reversal) with smooth C2 sparkle pulse."""
+    step_rate = jiffies_for_fps(fps)
+    total_frames = int(total_30) * (int(fps) // 30)
+    frames: list[CompanionPose] = []
+    for i in range(total_frames):
+        phase = float(i) / float(total_frames)
+        pulse = 0.5 - 0.5 * math.cos(2.0 * math.pi * phase)
+        frames.append(
+            CompanionPose(
+                sparkle_angle=0.35 * pulse,
+                sparkle_pulse=pulse,
+                motion_offset=phase,
+            )
+        )
+    seq = tuple(range(total_frames))
+    rates = tuple([step_rate] * total_frames)
+    tl = MotionTimeline(frames=tuple(frames), seq=seq, rates=rates, default_rate=step_rate)
+    tl.validate()
+    return tl
+
+
 def build_pan_orbit_timeline(*, fps: int = BASE_FPS) -> MotionTimeline:
     """Continuous 1.2s smooth 360-degree compass sparkle orbit (PanCenter) with steady core."""
     step_rate = jiffies_for_fps(fps)

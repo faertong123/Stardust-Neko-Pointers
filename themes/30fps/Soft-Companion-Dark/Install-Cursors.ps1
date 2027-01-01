@@ -85,7 +85,7 @@ if ([string]::IsNullOrWhiteSpace($localAppData)) {
 }
 $installRoot = Join-Path $localAppData 'Stardust-Neko-Pointers'
 $snapshotPath = Join-Path $installRoot 'previous-pointers.clixml'
-$InstallerVersion = '3.3.0'
+$InstallerVersion = '4.0.0'
 $UpdateApiUrlDefault = 'https://api.github.com/repos/faertong123/Stardust-Neko-Pointers/releases/latest'
 $UpdateWebUrlDefault = 'https://github.com/faertong123/Stardust-Neko-Pointers/releases/latest'
 $UpdateReleasesPageUrl = 'https://github.com/faertong123/Stardust-Neko-Pointers/releases'

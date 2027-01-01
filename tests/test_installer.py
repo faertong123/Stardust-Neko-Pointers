@@ -685,10 +685,10 @@ class TestInstallerAndHygiene(unittest.TestCase):
                         self.wfile.write(payload)
                     elif self.path == "/latest-same":
                         payload = json.dumps({
-                            "tag_name": "v3.3.0",
-                            "name": "Stardust Neko Pointers v3.3.0",
+                            "tag_name": "v4.0.0",
+                            "name": "Stardust Neko Pointers v4.0.0",
                             "body": "",
-                            "html_url": f"http://127.0.0.1:{port}/releases/tag/v3.3.0",
+                            "html_url": f"http://127.0.0.1:{port}/releases/tag/v4.0.0",
                             "assets": [],
                         }).encode("utf-8")
                         self.send_response(200)
@@ -739,7 +739,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
                     self.assertEqual(init_res.returncode, 0, f"Initial install failed:\n{init_res.stdout}\n{init_res.stderr}")
                     self.assertTrue(snap_file.is_file())
                     self.assertTrue(ver_file.is_file())
-                    self.assertEqual(ver_file.read_text(encoding="utf-8").strip(), "3.3.0")
+                    self.assertEqual(ver_file.read_text(encoding="utf-8").strip(), "4.0.0")
                     snap_before = snap_file.read_bytes()
 
                     check_res = _run_ps1(
@@ -857,19 +857,22 @@ class TestInstallerAndHygiene(unittest.TestCase):
             _delete_hkcu_tree(test_subkey)
             _delete_hkcu_tree(test_acc_subkey)
 
-    def test_windhawk_v112_sync_encoding_and_compile(self) -> None:
+    def test_windhawk_v113_sync_encoding_and_compile(self) -> None:
         src_wh_cpp = REPO_ROOT / "windhawk" / "stardust-neko-extra-cursors.wh.cpp"
         src_wh_ps1 = REPO_ROOT / "windhawk" / "Install-WindhawkMod.ps1"
         src_root_ps1 = ROOT_PS1
 
         cpp_text = src_wh_cpp.read_text(encoding="utf-8")
         for token in (
-            "@version         1.1.2",
+            "@version         1.1.3",
             "ole32.dll",
             "comctl32.dll",
             "explorerframe.dll",
             "MapSystemModuleCursor",
-            "EnsureSettingsLoaded",
+            "EnsureCursorKindLoaded",
+            "g_slotLoaded",
+            "IsElectronRunAsNode",
+            "DestroyCollectedCursors",
         ):
             self.assertIn(token, cpp_text, f"Missing expected token in Windhawk mod: {token}")
 
@@ -895,11 +898,11 @@ class TestInstallerAndHygiene(unittest.TestCase):
         self.assertEqual(len(sync_dirs), 10)
 
         root_ps1_bytes = src_root_ps1.read_bytes()
-        self.assertIn(b"$InstallerVersion = '3.3.0'", root_ps1_bytes)
+        self.assertIn(b"$InstallerVersion = '4.0.0'", root_ps1_bytes)
         for fps_dir in (THEMES_30_DIR, THEMES_60_DIR):
             for t_name in theme_names:
                 scheme_obj = json.loads((fps_dir / t_name / "Scheme.json").read_text(encoding="utf-8"))
-                self.assertEqual(str(scheme_obj.get("Version")), "3.3.0")
+                self.assertEqual(str(scheme_obj.get("Version")), "4.0.0")
         wh_cpp_bytes = src_wh_cpp.read_bytes()
         wh_ps1_bytes = src_wh_ps1.read_bytes()
         for dest in sync_dirs:
@@ -916,7 +919,7 @@ class TestInstallerAndHygiene(unittest.TestCase):
             self.assertTrue(versions, f"No Windhawk Engine version dir found under {engine_base}")
             engine_dir = versions[-1]
             mod_id = "local@stardust-neko-extra-cursors"
-            mod_ver = "1.1.2"
+            mod_ver = "1.1.3"
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 for sub, triple in (("64", "x86_64-w64-mingw32"), ("32", "i686-w64-mingw32")):

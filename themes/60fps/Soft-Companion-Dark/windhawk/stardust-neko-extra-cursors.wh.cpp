@@ -2,7 +2,7 @@
 // @id              stardust-neko-extra-cursors
 // @name            Stardust Neko Extra Cursors (Chromium, Explorer & OLE Drag-Drop)
 // @description     Replaces Chromium/Electron hardcoded CSS & autoscroll cursors AND Windows OLE drag-and-drop (ole32.dll) / Explorer & Win32 splitter & autoscroll cursors (comctl32.dll, explorerframe.dll) with Stardust Neko Pointers 60fps/30fps .ani files. Based on Chromium Cursor Remap & ai-chan-pixel-cursors (MIT).
-// @version         1.1.2
+// @version         1.1.3
 // @author          StardustNekoPointers (based on mazany & 114514Qwe-hue, MIT)
 // @include         *
 // @compilerOptions -lgdi32 -luser32 -ladvapi32
@@ -218,7 +218,7 @@ struct SetCursorHookScope {
 
 static std::atomic<bool> g_unloading{false};
 static bool g_isChromium = false;
-static std::atomic<bool> g_settingsLoaded{false};
+static std::atomic<bool> g_slotLoaded[static_cast<int>(CursorKind::Count)]{};
 static std::atomic<bool> g_oleAndShellEnabled{true};
 static std::map<std::wstring, HCURSOR> g_fileCursors;
 static SRWLOCK g_loadLock = SRWLOCK_INIT;
@@ -1110,8 +1110,16 @@ static bool HasChromiumTypeSwitch(const wchar_t* commandLine) {
     return isChild;
 }
 
+static bool IsElectronRunAsNode() {
+    wchar_t buf[16] = {};
+    DWORD n = GetEnvironmentVariableW(L"ELECTRON_RUN_AS_NODE", buf, 16);
+    if (n == 0) return false;
+    if (n == 1 && buf[0] == L'0') return false;
+    return true;
+}
+
 static bool IsChromiumChildProcess() {
-    return HasChromiumTypeSwitch(GetCommandLineW());
+    return IsElectronRunAsNode() || HasChromiumTypeSwitch(GetCommandLineW());
 }
 
 static bool IsExcludedNonChromiumProcess() {
@@ -1172,77 +1180,83 @@ static void CacheSystemCursors() {
 
 static const wchar_t kKeepOriginalKey[] = L"keepOriginal";
 
-static ModSettings LoadSettingsLocked() {
-    ModSettings next;
+struct TypeSetting {
+    CursorKind type;
+    const wchar_t* section;
+    const wchar_t* defaultSource;
+    LPCWSTR fallbackIdc;
+};
 
-    struct TypeSetting {
-        CursorKind type;
-        const wchar_t* section;
-        const wchar_t* defaultSource;
-        LPCWSTR fallbackIdc;
-    };
-    static const TypeSetting kTypes[] = {
-        {CursorKind::PanCenter,     L"PanCenter",     L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-center.ani",    IDC_SIZEALL},
-        {CursorKind::PanUp,         L"PanUp",         L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-up.ani",        IDC_SIZENS},
-        {CursorKind::PanDown,       L"PanDown",       L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-down.ani",      IDC_SIZENS},
-        {CursorKind::PanLeft,       L"PanLeft",       L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-left.ani",      IDC_SIZEWE},
-        {CursorKind::PanRight,      L"PanRight",      L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-right.ani",     IDC_SIZEWE},
-        {CursorKind::Grab,          L"Grab",          L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-grab.ani",         IDC_HAND},
-        {CursorKind::Grabbing,      L"Grabbing",      L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-grabbing.ani",     IDC_SIZEALL},
-        {CursorKind::ZoomIn,        L"ZoomIn",        L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-zoom-in.ani",       IDC_CROSS},
-        {CursorKind::ZoomOut,       L"ZoomOut",       L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-zoom-out.ani",      IDC_CROSS},
-        {CursorKind::Cell,          L"Cell",          L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-cell.ani",         IDC_CROSS},
-        {CursorKind::VerticalText,  L"VerticalText",  L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-vertical-text.ani", IDC_IBEAM},
-        {CursorKind::Alias,         L"Alias",         L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-alias.ani",        IDC_ARROW},
-        {CursorKind::Copy,          L"Copy",          L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-copy.ani",         IDC_ARROW},
-        {CursorKind::ColResize,     L"ColResize",     L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-col-resize.ani",    IDC_SIZEWE},
-        {CursorKind::RowResize,     L"RowResize",     L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-row-resize.ani",    IDC_SIZENS},
-    };
-    for (const auto& t : kTypes) {
-        HCURSOR& slot = next.replacement[static_cast<int>(t.type)];
-        wchar_t key[128];
-        wsprintfW(key, L"%s.%s", t.section, kKeepOriginalKey);
-        if (Wh_GetIntSetting(key) != 0) {
-            continue;
-        }
-
-        wsprintfW(key, L"%s.curFile", t.section);
-        std::wstring source = WindhawkUtils::StringSetting::make(key).get();
-        if (source.empty()) {
-            source = t.defaultSource;
-        }
-        slot = LoadCursorFromSource(source);
-        if (!slot) {
-            slot = LoadCursorW(NULL, t.fallbackIdc);
-        }
-        Wh_Log(L"%s: '%s' -> %p", CursorKindName(t.type), source.c_str(), slot);
-    }
-    next.replacement[static_cast<int>(CursorKind::SystemArrow)] = LoadCursorW(NULL, IDC_ARROW);
-    next.replacement[static_cast<int>(CursorKind::SystemNo)]    = LoadCursorW(NULL, IDC_NO);
-    next.replacement[static_cast<int>(CursorKind::SystemHand)]  = LoadCursorW(NULL, IDC_HAND);
-    return next;
-}
-
-static ModSettings LoadSettings() {
-    ExclusiveLock loadLock(g_loadLock);
-    return LoadSettingsLocked();
-}
+static const TypeSetting kTypes[] = {
+    {CursorKind::PanCenter,     L"PanCenter",     L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-center.ani",    IDC_SIZEALL},
+    {CursorKind::PanUp,         L"PanUp",         L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-up.ani",        IDC_SIZENS},
+    {CursorKind::PanDown,       L"PanDown",       L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-down.ani",      IDC_SIZENS},
+    {CursorKind::PanLeft,       L"PanLeft",       L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-left.ani",      IDC_SIZEWE},
+    {CursorKind::PanRight,      L"PanRight",      L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-pan-right.ani",     IDC_SIZEWE},
+    {CursorKind::Grab,          L"Grab",          L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-grab.ani",         IDC_HAND},
+    {CursorKind::Grabbing,      L"Grabbing",      L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-grabbing.ani",     IDC_SIZEALL},
+    {CursorKind::ZoomIn,        L"ZoomIn",        L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-zoom-in.ani",       IDC_CROSS},
+    {CursorKind::ZoomOut,       L"ZoomOut",       L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-zoom-out.ani",      IDC_CROSS},
+    {CursorKind::Cell,          L"Cell",          L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-cell.ani",         IDC_CROSS},
+    {CursorKind::VerticalText,  L"VerticalText",  L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-vertical-text.ani", IDC_IBEAM},
+    {CursorKind::Alias,         L"Alias",         L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-alias.ani",        IDC_ARROW},
+    {CursorKind::Copy,          L"Copy",          L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-copy.ani",         IDC_ARROW},
+    {CursorKind::ColResize,     L"ColResize",     L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-col-resize.ani",    IDC_SIZEWE},
+    {CursorKind::RowResize,     L"RowResize",     L"%LOCALAPPDATA%\\Stardust-Neko-Pointers\\v3.0-60fps\\Soft-Companion-Light\\Extended\\ext-row-resize.ani",    IDC_SIZENS},
+};
 
 // CRITICAL LOCK ORDER: always acquire g_loadLock before g_lock; never hold g_lock here.
-static void EnsureSettingsLoaded() {
-    if (g_settingsLoaded.load(std::memory_order_acquire)) {
-        return;
+static HCURSOR EnsureCursorKindLoaded(CursorKind type) {
+    int idx = static_cast<int>(type);
+    if (idx <= static_cast<int>(CursorKind::Unknown) || idx >= static_cast<int>(CursorKind::Count)) {
+        return NULL;
+    }
+    if (g_slotLoaded[idx].load(std::memory_order_acquire)) {
+        SharedLock lock(g_lock);
+        return g_settings.replacement[idx];
     }
     ExclusiveLock loadLock(g_loadLock);
-    if (g_settingsLoaded.load(std::memory_order_acquire)) {
-        return;
+    if (g_slotLoaded[idx].load(std::memory_order_acquire)) {
+        SharedLock lock(g_lock);
+        return g_settings.replacement[idx];
     }
-    ModSettings next = LoadSettingsLocked();
+
+    HCURSOR h = NULL;
+    if (type == CursorKind::SystemArrow) {
+        h = LoadCursorW(NULL, IDC_ARROW);
+    } else if (type == CursorKind::SystemNo) {
+        h = LoadCursorW(NULL, IDC_NO);
+    } else if (type == CursorKind::SystemHand) {
+        h = LoadCursorW(NULL, IDC_HAND);
+    } else {
+        for (const auto& t : kTypes) {
+            if (t.type != type) {
+                continue;
+            }
+            wchar_t key[128];
+            wsprintfW(key, L"%s.%s", t.section, kKeepOriginalKey);
+            if (Wh_GetIntSetting(key) == 0) {
+                wsprintfW(key, L"%s.curFile", t.section);
+                std::wstring source = WindhawkUtils::StringSetting::make(key).get();
+                if (source.empty()) {
+                    source = t.defaultSource;
+                }
+                h = LoadCursorFromSource(source);
+                if (!h) {
+                    h = LoadCursorW(NULL, t.fallbackIdc);
+                }
+                Wh_Log(L"%s: '%s' -> %p", CursorKindName(t.type), source.c_str(), h);
+            }
+            break;
+        }
+    }
+
     {
         ExclusiveLock lock(g_lock);
-        g_settings = next;
+        g_settings.replacement[idx] = h;
     }
-    g_settingsLoaded.store(true, std::memory_order_release);
+    g_slotLoaded[idx].store(true, std::memory_order_release);
+    return h;
 }
 
 using SetCursor_t = decltype(&SetCursor);
@@ -1254,6 +1268,7 @@ static HCURSOR WINAPI SetCursor_Hook(HCURSOR hCursor) {
     SetCursorHookScope scope;
 
     bool classify = false;
+    CursorKind cachedKind = CursorKind::Unknown;
     HCURSOR hRepl = NULL;
     {
         SharedLock lock(g_lock);
@@ -1264,11 +1279,17 @@ static HCURSOR WINAPI SetCursor_Hook(HCURSOR hCursor) {
         if (!passThrough) {
             auto it = g_classifiedCursors.find(hCursor);
             if (it != g_classifiedCursors.end()) {
-                hRepl = g_settings.replacement[static_cast<int>(it->second)];
+                cachedKind = it->second;
+                hRepl = g_settings.replacement[static_cast<int>(cachedKind)];
             } else {
                 classify = true;
             }
         }
+    }
+
+    if (!classify && cachedKind != CursorKind::Unknown &&
+        !g_slotLoaded[static_cast<int>(cachedKind)].load(std::memory_order_acquire)) {
+        hRepl = EnsureCursorKindLoaded(cachedKind);
     }
 
     if (classify) {
@@ -1279,8 +1300,9 @@ static HCURSOR WINAPI SetCursor_Hook(HCURSOR hCursor) {
             generation = g_generation;
         }
         CursorKind type = ClassifyCursor(hCursor, g_isChromium);
-        if (type != CursorKind::Unknown && !g_settingsLoaded.load(std::memory_order_acquire)) {
-            EnsureSettingsLoaded();
+        if (type != CursorKind::Unknown &&
+            !g_slotLoaded[static_cast<int>(type)].load(std::memory_order_acquire)) {
+            EnsureCursorKindLoaded(type);
         }
         {
             ExclusiveLock lock(g_lock);
@@ -1373,11 +1395,9 @@ BOOL Wh_ModInit() {
     CacheSystemCursors();
     if (g_isChromium) {
         InitAutoscrollReferences();
-        g_settings = LoadSettings();
-        g_settingsLoaded.store(true, std::memory_order_release);
-        Wh_Log(L"Stardust Neko Extra Cursors v1.1.2 active in Chromium main process");
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.3 active in Chromium main process (lazy per-cursor)");
     } else {
-        Wh_Log(L"Stardust Neko Extra Cursors v1.1.2 active in GUI/Explorer lazy mode");
+        Wh_Log(L"Stardust Neko Extra Cursors v1.1.3 active in GUI/Explorer lazy mode");
     }
     return TRUE;
 }
@@ -1386,29 +1406,65 @@ void Wh_ModBeforeUninit() {
     g_unloading = true;
 }
 
+static void CollectFileCursorsToDestroyLocked(std::vector<HCURSOR>& toDestroy) {
+    CURSORINFO ci = {sizeof(ci)};
+    HCURSOR active = GetCursorInfo(&ci) ? ci.hCursor : NULL;
+    for (auto it = g_fileCursors.begin(); it != g_fileCursors.end();) {
+        HCURSOR h = it->second;
+        if (h && h != active) {
+            toDestroy.push_back(h);
+            it = g_fileCursors.erase(it);
+        } else if (!h) {
+            it = g_fileCursors.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+static void DestroyCollectedCursors(const std::vector<HCURSOR>& cursors) {
+    auto destroyFn = g_unloading.load(std::memory_order_acquire)
+                         ? DestroyCursor
+                         : (DestroyCursor_Original ? DestroyCursor_Original : DestroyCursor);
+    for (HCURSOR h : cursors) {
+        if (h) {
+            destroyFn(h);
+        }
+    }
+}
+
 void Wh_ModUninit() {
-    std::map<HCURSOR, CursorKind> classified;
-    std::set<HCURSOR> system;
-    AcquireSRWLockExclusive(&g_lock);
-    classified.swap(g_classifiedCursors);
-    system.swap(g_systemCursors);
-    ReleaseSRWLockExclusive(&g_lock);
+    std::vector<HCURSOR> toDestroy;
+    {
+        ExclusiveLock loadLock(g_loadLock);
+        ExclusiveLock lock(g_lock);
+        for (int i = 0; i < static_cast<int>(CursorKind::Count); ++i) {
+            g_settings.replacement[i] = NULL;
+            g_slotLoaded[i].store(false, std::memory_order_release);
+        }
+        g_classifiedCursors.clear();
+        g_systemCursors.clear();
+        CollectFileCursorsToDestroyLocked(toDestroy);
+    }
+    DestroyCollectedCursors(toDestroy);
 }
 
 void Wh_ModSettingsChanged() {
     g_oleAndShellEnabled.store(
         Wh_GetIntSetting(L"DisableOleAndShellCursors") == 0,
         std::memory_order_relaxed);
-    if (g_isChromium || g_settingsLoaded.load(std::memory_order_acquire)) {
-        ModSettings next = LoadSettings();
+    std::vector<HCURSOR> toDestroy;
+    {
+        ExclusiveLock loadLock(g_loadLock);
         ExclusiveLock lock(g_lock);
-        g_settings = next;
+        for (int i = 0; i < static_cast<int>(CursorKind::Count); ++i) {
+            g_settings.replacement[i] = NULL;
+            g_slotLoaded[i].store(false, std::memory_order_release);
+        }
         g_classifiedCursors.clear();
         CacheSystemCursors();
         ++g_generation;
-    } else {
-        ExclusiveLock lock(g_lock);
-        g_classifiedCursors.clear();
-        ++g_generation;
+        CollectFileCursorsToDestroyLocked(toDestroy);
     }
+    DestroyCollectedCursors(toDestroy);
 }
